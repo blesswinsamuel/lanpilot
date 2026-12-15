@@ -17,6 +17,7 @@ export default defineConfig({
   server: {
     host: '0.0.0.0',
     port: Number(process.env.PORT) || 9157,
+    allowedHosts: ['.mac-studio.dev.bless.win'],
     proxy: {
       '/lanpilot.v1.': {
         target: process.env.VITE_ROUTER_URL || 'http://router:9156',
