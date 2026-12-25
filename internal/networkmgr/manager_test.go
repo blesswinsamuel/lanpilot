@@ -19,7 +19,6 @@ func TestNetworkMgr_RenderFiles(t *testing.T) {
 		DnsmasqDhcpHostsPath: dhcpHostsPath,
 		DnsmasqHostsPath:     hostsPath,
 		NftablesSetsPath:     nftSetsPath,
-		SearchDomain:         "home.lan",
 	})
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)

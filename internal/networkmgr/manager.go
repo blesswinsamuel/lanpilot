@@ -25,7 +25,6 @@ type Device struct {
 	IP        string   `yaml:"ip" json:"ip"`
 	Hostnames []string `yaml:"hostnames" json:"hostnames"`
 	Tags      []string `yaml:"tags" json:"tags"`
-	LockToAPs []string `yaml:"lock_to_aps,omitempty" json:"lock_to_aps,omitempty"`
 }
 
 type DnsRecord struct {
@@ -59,8 +58,6 @@ type Manager struct {
 	dnsmasqHosts        string
 	dnsmasqAddresses    string
 	nftablesSets        string
-	searchDomain        string
-	isApplying          bool
 	lastExternalModTime time.Time
 }
 
@@ -70,7 +67,6 @@ type Options struct {
 	DnsmasqHostsPath     string
 	DnsmasqAddressesPath string
 	NftablesSetsPath     string
-	SearchDomain         string
 }
 
 func NewManager(opts Options) (*Manager, error) {
@@ -103,21 +99,12 @@ func NewManager(opts Options) (*Manager, error) {
 		nftSets = filepath.Join(stateDir, "nftables-sets.nft")
 	}
 
-	domain := opts.SearchDomain
-	if domain == "" {
-		domain = strings.Trim(os.Getenv("DOMAIN_SUFFIX"), ".")
-		if domain == "" {
-			domain = "home.lan"
-		}
-	}
-
 	m := &Manager{
 		devicesPath:      devicesPath,
 		dnsmasqDhcpHosts: dhcpHosts,
 		dnsmasqHosts:     hosts,
 		dnsmasqAddresses: addresses,
 		nftablesSets:     nftSets,
-		searchDomain:     domain,
 	}
 
 	if err := m.Load(); err != nil {
