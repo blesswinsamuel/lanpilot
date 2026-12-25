@@ -37,15 +37,15 @@ struct packet_stats_value {
 };
 
 struct {
-  __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, 4096);
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 16384);
   __type(key, struct packet_stats_key);
   __type(value, struct packet_stats_value);
 } packet_stats_ingress SEC(".maps");
 
 struct {
-  __uint(type, BPF_MAP_TYPE_HASH);
-  __uint(max_entries, 4096);
+  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(max_entries, 16384);
   __type(key, struct packet_stats_key);
   __type(value, struct packet_stats_value);
 } packet_stats_egress SEC(".maps");
