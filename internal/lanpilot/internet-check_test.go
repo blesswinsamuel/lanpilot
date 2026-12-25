@@ -172,71 +172,61 @@ func TestInternetChecker_StateTransitionsAndOutagePersistence(t *testing.T) {
 }
 
 func TestInternetChecker_ConfirmStatus(t *testing.T) {
-	t0 := time.Unix(1000, 0)
-	step := func(c *InternetChecker, raw, reason string, at time.Time) (string, time.Time, bool) {
+	step := func(c *InternetChecker, raw string) string {
 		c.statusMu.Lock()
 		defer c.statusMu.Unlock()
-		st, _, start, changed := c.confirmStatus(raw, reason, at)
+		st := c.confirmStatus(raw)
 		c.currentStatus = st
-		return st, start, changed
+		return st
 	}
 
 	t.Run("ignores single degraded blip", func(t *testing.T) {
 		c := NewInternetChecker(15*time.Second, nil, nil)
 
-		if st, _, changed := step(c, "degraded", "1/5 failing", t0); changed || st != "operational" {
-			t.Fatalf("check 1: got (%s, %v), want (operational, false)", st, changed)
+		if st := step(c, "degraded"); st != "operational" {
+			t.Fatalf("check 1: got %s, want operational", st)
 		}
-		if st, _, changed := step(c, "operational", "", t0.Add(15*time.Second)); changed || st != "operational" {
-			t.Fatalf("check 2: got (%s, %v), want (operational, false)", st, changed)
+		if st := step(c, "operational"); st != "operational" {
+			t.Fatalf("check 2: got %s, want operational", st)
 		}
 	})
 
 	t.Run("confirms degraded after two consecutive failures and recovers immediately", func(t *testing.T) {
 		c := NewInternetChecker(15*time.Second, nil, nil)
 
-		step(c, "degraded", "1/5 failing", t0)
-		st, start, changed := step(c, "degraded", "1/5 failing", t0.Add(15*time.Second))
-		if !changed || st != "degraded" || !start.Equal(t0) {
-			t.Fatalf("check 2: got (%s, %v, %v), want (degraded, %v, true)", st, start, changed, t0)
+		step(c, "degraded")
+		if st := step(c, "degraded"); st != "degraded" {
+			t.Fatalf("check 2: got %s, want degraded", st)
 		}
-
-		t2 := t0.Add(30 * time.Second)
-		st, start, changed = step(c, "operational", "", t2)
-		if !changed || st != "operational" || !start.Equal(t2) {
-			t.Fatalf("recovery: got (%s, %v, %v), want (operational, %v, true)", st, start, changed, t2)
+		if st := step(c, "operational"); st != "operational" {
+			t.Fatalf("recovery: got %s, want operational", st)
 		}
 	})
 
 	t.Run("escalates degraded then down on second consecutive non-operational check", func(t *testing.T) {
 		c := NewInternetChecker(15*time.Second, nil, nil)
 
-		step(c, "degraded", "1/5 failing", t0)
-		st, start, changed := step(c, "down", "0/5 reachable", t0.Add(15*time.Second))
-		if !changed || st != "down" || !start.Equal(t0) {
-			t.Fatalf("check 2: got (%s, %v, %v), want (down, %v, true)", st, start, changed, t0)
+		step(c, "degraded")
+		if st := step(c, "down"); st != "down" {
+			t.Fatalf("check 2: got %s, want down", st)
 		}
 	})
 
 	t.Run("ignores single down blip while already degraded", func(t *testing.T) {
 		c := NewInternetChecker(15*time.Second, nil, nil)
-		step(c, "degraded", "1/5 failing", t0)
-		step(c, "degraded", "1/5 failing", t0.Add(15*time.Second))
+		step(c, "degraded")
+		step(c, "degraded")
 
-		t2 := t0.Add(30 * time.Second)
-		if st, _, changed := step(c, "down", "0/5 reachable", t2); changed || st != "degraded" {
-			t.Fatalf("single down blip: got (%s, %v), want (degraded, false)", st, changed)
+		if st := step(c, "down"); st != "degraded" {
+			t.Fatalf("single down blip: got %s, want degraded", st)
 		}
-		if st, _, changed := step(c, "degraded", "1/5 failing", t0.Add(45*time.Second)); changed || st != "degraded" {
-			t.Fatalf("back to degraded: got (%s, %v), want (degraded, false)", st, changed)
+		if st := step(c, "degraded"); st != "degraded" {
+			t.Fatalf("back to degraded: got %s, want degraded", st)
 		}
 
-		// Two consecutive down checks do transition to down starting at first down check
-		t4 := t0.Add(60 * time.Second)
-		step(c, "down", "0/5 reachable", t4)
-		st, start, changed := step(c, "down", "0/5 reachable", t0.Add(75*time.Second))
-		if !changed || st != "down" || !start.Equal(t4) {
-			t.Fatalf("confirmed down: got (%s, %v, %v), want (down, %v, true)", st, start, changed, t4)
+		step(c, "down")
+		if st := step(c, "down"); st != "down" {
+			t.Fatalf("confirmed down: got %s, want down", st)
 		}
 	})
 }

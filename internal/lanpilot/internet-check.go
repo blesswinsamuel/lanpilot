@@ -45,7 +45,6 @@ type InternetChecker struct {
 	currentStatus   string
 	pendingStatus   string
 	pendingCount    int
-	pendingStart    time.Time
 }
 
 var DefaultTargets = []TargetConfig{
@@ -244,11 +243,11 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 	if upCount == 0 || avgLoss >= 0.95 {
 		rawStatus = "down"
 		reason = fmt.Sprintf("Total network outage: 0/%d targets reachable", totalTargets)
-	} else if avgLoss >= 0.05 || upCount < totalTargets || avgLatency > 0.35 {
+	} else if avgLoss >= 0.10 || upCount < totalTargets || avgLatency > 0.35 {
 		rawStatus = "degraded"
 		if upCount < totalTargets {
 			reason = fmt.Sprintf("%d/%d targets failing (packet loss %.1f%%)", totalTargets-upCount, totalTargets, avgLoss*100)
-		} else if avgLoss >= 0.05 {
+		} else if avgLoss >= 0.10 {
 			reason = fmt.Sprintf("Elevated packet loss: %.1f%%", avgLoss*100)
 		} else {
 			reason = fmt.Sprintf("Elevated latency: %.1f ms", avgLatency*1000)
@@ -257,7 +256,7 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 
 	c.statusMu.Lock()
 	prevStatus := c.currentStatus
-	confirmedStatus, confirmedReason, transitionTime, changed := c.confirmStatus(rawStatus, reason, now)
+	confirmedStatus := c.confirmStatus(rawStatus)
 	c.currentStatus = confirmedStatus
 	isUp := confirmedStatus != "down"
 	c.overall = OverallHealth{
@@ -273,14 +272,14 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 	activeOutageID := c.currentOutageID
 	sink := c.sampleSink
 
-	if changed {
-		log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, confirmedStatus, confirmedReason)
+	if confirmedStatus != prevStatus {
+		log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, confirmedStatus, reason)
 		if activeOutageID > 0 && store != nil {
-			_ = store.RecordOutageEnd(activeOutageID, transitionTime)
+			_ = store.RecordOutageEnd(activeOutageID, now)
 			c.currentOutageID = 0
 		}
 		if confirmedStatus != "operational" && store != nil {
-			newID, err := store.RecordOutageStart(confirmedStatus, confirmedReason, transitionTime)
+			newID, err := store.RecordOutageStart(confirmedStatus, reason, now)
 			if err == nil {
 				c.currentOutageID = newID
 			}
@@ -308,47 +307,28 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 }
 
 // confirmStatus requires failureConfirmThreshold consecutive non-operational
-// checks before transitioning into or between degraded/down states, while
-// allowing immediate recovery to operational. Caller must hold statusMu.
-func (c *InternetChecker) confirmStatus(rawStatus, reason string, now time.Time) (string, string, time.Time, bool) {
-	if rawStatus == c.currentStatus {
+// checks before entering or switching between degraded/down, while allowing
+// immediate recovery to operational. Caller must hold statusMu.
+func (c *InternetChecker) confirmStatus(rawStatus string) string {
+	if rawStatus == c.currentStatus || rawStatus == "operational" {
 		c.pendingStatus = ""
 		c.pendingCount = 0
-		c.pendingStart = time.Time{}
-		return c.currentStatus, "", time.Time{}, false
-	}
-
-	if rawStatus == "operational" {
-		c.pendingStatus = ""
-		c.pendingCount = 0
-		c.pendingStart = time.Time{}
-		return "operational", reason, now, true
+		return rawStatus
 	}
 
 	if c.currentStatus == "operational" || rawStatus == c.pendingStatus {
-		if c.pendingCount == 0 {
-			c.pendingStart = now
-		}
 		c.pendingCount++
 	} else {
-		c.pendingStatus = rawStatus
 		c.pendingCount = 1
-		c.pendingStart = now
 	}
 	c.pendingStatus = rawStatus
 
 	if c.pendingCount < failureConfirmThreshold {
-		return c.currentStatus, "", time.Time{}, false
-	}
-
-	startTime := c.pendingStart
-	if startTime.IsZero() {
-		startTime = now
+		return c.currentStatus
 	}
 	c.pendingStatus = ""
 	c.pendingCount = 0
-	c.pendingStart = time.Time{}
-	return rawStatus, reason, startTime, true
+	return rawStatus
 }
 
 func (c *InternetChecker) Start(ctx context.Context) {
