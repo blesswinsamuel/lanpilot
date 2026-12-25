@@ -1,8 +1,10 @@
 package lanpilot
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"os/exec"
 	"sort"
 	"strings"
@@ -97,11 +99,18 @@ func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
 	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 
-	out, err := exec.CommandContext(cmdCtx, tsBin, "status", "--json").Output()
+	cmd := exec.CommandContext(cmdCtx, tsBin, "status", "--json")
+	var stderr bytes.Buffer
+	cmd.Stderr = &stderr
+	out, err := cmd.Output()
 	if err != nil {
+		msg := err.Error()
+		if se := strings.TrimSpace(stderr.String()); se != "" {
+			msg = fmt.Sprintf("%s: %s", msg, se)
+		}
 		return TailscaleStatus{
 			Available:    false,
-			ErrorMessage: err.Error(),
+			ErrorMessage: msg,
 		}
 	}
 
@@ -122,13 +131,21 @@ func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
 		st.Self = &self
 	}
 	for _, p := range raw.Peer {
+		if p == nil {
+			continue
+		}
 		st.Peers = append(st.Peers, convertTSPeer(p))
 	}
 	sort.Slice(st.Peers, func(i, j int) bool {
 		if st.Peers[i].Online != st.Peers[j].Online {
 			return st.Peers[i].Online
 		}
-		return strings.ToLower(st.Peers[i].HostName) < strings.ToLower(st.Peers[j].HostName)
+		a := strings.ToLower(st.Peers[i].HostName)
+		b := strings.ToLower(st.Peers[j].HostName)
+		if a != b {
+			return a < b
+		}
+		return st.Peers[i].DNSName < st.Peers[j].DNSName
 	})
 	return st
 }

@@ -29,21 +29,26 @@ type ArpDeviceEntry struct {
 func (collector *ArpCollector) GetDevices() []ArpDeviceEntry {
 	file, err := os.Open(collector.filename)
 	if err != nil {
+		log.Printf("warn: failed opening ARP table %s: %v", collector.filename, err)
 		return nil
 	}
 	defer file.Close()
 
 	var devices []ArpDeviceEntry
 	scanner := bufio.NewScanner(file)
+	firstLine := true
 
 	for scanner.Scan() {
-		line := scanner.Text()
-		fields := strings.Fields(line)
+		if firstLine {
+			firstLine = false
+			continue
+		}
+		fields := strings.Fields(scanner.Text())
 		if len(fields) != 6 {
 			continue
 		}
 
-		hwAddr := fields[3]
+		hwAddr := strings.ToLower(fields[3])
 		if hwAddr == "00:00:00:00:00:00" {
 			continue
 		}
@@ -51,16 +56,19 @@ func (collector *ArpCollector) GetDevices() []ArpDeviceEntry {
 		ipAddr := fields[0]
 		flag, err := strconv.ParseInt(fields[2], 0, 0)
 		if err != nil {
-			log.Printf("Error parsing flag: %v", err)
+			log.Printf("warn: error parsing ARP flag %q for %s: %v", fields[2], ipAddr, err)
+			continue
 		}
-		device := fields[5]
 		devices = append(devices, ArpDeviceEntry{
 			IPAddr:  ipAddr,
 			HWAddr:  hwAddr,
-			Device:  device,
+			Device:  fields[5],
 			Flag:    flag,
-			IsValid: flag == 2,
+			IsValid: (flag & 0x2) != 0,
 		})
+	}
+	if err := scanner.Err(); err != nil {
+		log.Printf("warn: error scanning ARP table %s: %v", collector.filename, err)
 	}
 
 	return devices

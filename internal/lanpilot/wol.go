@@ -33,6 +33,9 @@ func BuildMagicPacket(mac net.HardwareAddr) ([]byte, error) {
 	if isAllZero {
 		return nil, errors.New("all-zero MAC address is invalid for Wake-on-LAN")
 	}
+	if mac[0]&1 != 0 {
+		return nil, errors.New("multicast/broadcast MAC address is invalid for Wake-on-LAN")
+	}
 
 	pkt := make([]byte, 0, 6+(16*6))
 	for i := 0; i < 6; i++ {
@@ -62,6 +65,9 @@ func FindInterfaceBroadcast(ifaceName string) (net.IP, error) {
 	iface, err := net.InterfaceByName(ifaceName)
 	if err != nil {
 		return nil, err
+	}
+	if iface.Flags&net.FlagUp == 0 || iface.Flags&net.FlagBroadcast == 0 {
+		return nil, fmt.Errorf("interface %q is not up/broadcast-capable", ifaceName)
 	}
 	addrs, err := iface.Addrs()
 	if err != nil {
@@ -146,7 +152,23 @@ func SendWakeOnLan(
 		Port: wolPort,
 	}
 
-	conn, err := net.DialUDP("udp4", nil, dstAddr)
+	var localAddr *net.UDPAddr
+	if resolvedIface != "" {
+		if ifc, err := net.InterfaceByName(resolvedIface); err == nil {
+			if addrs, err := ifc.Addrs(); err == nil {
+				for _, addr := range addrs {
+					if ipNet, ok := addr.(*net.IPNet); ok {
+						if ip4 := ipNet.IP.To4(); ip4 != nil && !ip4.IsLoopback() {
+							localAddr = &net.UDPAddr{IP: ip4}
+							break
+						}
+					}
+				}
+			}
+		}
+	}
+
+	conn, err := net.DialUDP("udp4", localAddr, dstAddr)
 	if err != nil {
 		return nil, fmt.Errorf("failed to open UDP broadcast socket: %w", err)
 	}
@@ -162,7 +184,7 @@ func SendWakeOnLan(
 			IP:   net.IPv4bcast,
 			Port: wolPort,
 		}
-		if lConn, lErr := net.DialUDP("udp4", nil, limitedDst); lErr == nil {
+		if lConn, lErr := net.DialUDP("udp4", localAddr, limitedDst); lErr == nil {
 			_, _ = lConn.Write(packet)
 			_ = lConn.Close()
 		}

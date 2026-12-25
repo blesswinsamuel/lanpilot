@@ -33,6 +33,14 @@ func TestBuildMagicPacket(t *testing.T) {
 	if _, err := BuildMagicPacket(zeroMac); err == nil {
 		t.Errorf("expected error for all-zero MAC")
 	}
+	bcastMac, _ := net.ParseMAC("ff:ff:ff:ff:ff:ff")
+	if _, err := BuildMagicPacket(bcastMac); err == nil {
+		t.Errorf("expected error for broadcast MAC")
+	}
+	mcastMac, _ := net.ParseMAC("01:00:5e:00:00:01")
+	if _, err := BuildMagicPacket(mcastMac); err == nil {
+		t.Errorf("expected error for multicast MAC")
+	}
 }
 
 func TestCalculateBroadcastIP(t *testing.T) {

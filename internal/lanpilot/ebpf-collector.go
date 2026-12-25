@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"log"
 	"net"
+	"sync"
 	"sync/atomic"
 
 	"github.com/cilium/ebpf"
@@ -15,6 +16,7 @@ import (
 )
 
 type EbpfCollector struct {
+	mu    sync.RWMutex
 	objs  *ebpfCollectorObjects
 	links []link.Link
 
@@ -32,6 +34,8 @@ func NewEbpfCollector() *EbpfCollector {
 }
 
 func (collector *EbpfCollector) SetLANSubnet(lanSubnetIP uint32, lanSubnetMask uint32) {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
 	collector.lanSubnetIP = lanSubnetIP
 	collector.lanSubnetMask = lanSubnetMask
 }
@@ -51,6 +55,9 @@ type FlowStat struct {
 }
 
 func (collector *EbpfCollector) GetFlowStats() []FlowStat {
+	collector.mu.RLock()
+	defer collector.mu.RUnlock()
+
 	if collector.objs == nil {
 		return nil
 	}
@@ -61,10 +68,14 @@ func (collector *EbpfCollector) GetFlowStats() []FlowStat {
 		}
 		iter := packetStats.Iterate()
 		var key ebpfCollectorPacketStatsKey
-		var value ebpfCollectorPacketStatsValue
-		for iter.Next(&key, &value) {
-			srcIP := ""
-			dstIP := ""
+		var perCPU []ebpfCollectorPacketStatsValue
+		for iter.Next(&key, &perCPU) {
+			var packets, bytes uint64
+			for _, cpuVal := range perCPU {
+				packets += cpuVal.Packets
+				bytes += cpuVal.Bytes
+			}
+			var srcIP, dstIP string
 			if layers.EthernetType(key.EthProto) == layers.EthernetTypeIPv6 {
 				srcIP = "ipv6"
 				dstIP = "ipv6"
@@ -80,17 +91,15 @@ func (collector *EbpfCollector) GetFlowStats() []FlowStat {
 					dstIP = int2ip4(key.Dstip).String()
 				}
 			}
-			ethProto := layers.EthernetType(key.EthProto).String()
-			ipProto := layers.IPProtocol(key.IpProto).String()
 
 			flows = append(flows, FlowStat{
 				Direction: trafficDirection,
-				EthProto:  ethProto,
-				IPProto:   ipProto,
+				EthProto:  layers.EthernetType(key.EthProto).String(),
+				IPProto:   layers.IPProtocol(key.IpProto).String(),
 				SrcIP:     srcIP,
 				DstIP:     dstIP,
-				Packets:   value.Packets,
-				Bytes:     value.Bytes,
+				Packets:   packets,
+				Bytes:     bytes,
 			})
 		}
 		if err := iter.Err(); err != nil {
@@ -104,7 +113,9 @@ func (collector *EbpfCollector) GetFlowStats() []FlowStat {
 }
 
 func (collector *EbpfCollector) Load() error {
-	// Load the compiled eBPF ELF and load it into the kernel.
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+
 	spec, err := loadEbpfCollector()
 	if err != nil {
 		return err
@@ -126,21 +137,37 @@ func (collector *EbpfCollector) Load() error {
 		return fmt.Errorf("set eBPF lan_subnet_mask: %w", err)
 	}
 
-	collector.objs = &ebpfCollectorObjects{}
-	if err := spec.LoadAndAssign(collector.objs, nil); err != nil {
+	objs := &ebpfCollectorObjects{}
+	if err := spec.LoadAndAssign(objs, nil); err != nil {
 		return err
 	}
+	collector.objs = objs
 	return nil
 }
 
 func (collector *EbpfCollector) Close() {
-	for _, link := range collector.links {
-		link.Close()
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+
+	for _, l := range collector.links {
+		if l != nil {
+			_ = l.Close()
+		}
 	}
-	collector.objs.Close()
+	collector.links = nil
+	if collector.objs != nil {
+		_ = collector.objs.Close()
+		collector.objs = nil
+	}
 }
 
 func (collector *EbpfCollector) Attach(iface *net.Interface) error {
+	collector.mu.Lock()
+	defer collector.mu.Unlock()
+
+	if collector.objs == nil {
+		return fmt.Errorf("eBPF objects not loaded")
+	}
 	err := features.HaveProgramType(ebpf.SchedACT)
 	if errors.Is(err, ebpf.ErrNotSupported) {
 		return fmt.Errorf("SchedACT not supported on this kernel")
@@ -149,44 +176,31 @@ func (collector *EbpfCollector) Attach(iface *net.Interface) error {
 		return fmt.Errorf("error checking SchedACT support: %w", err)
 	}
 
-	// {
-	// 	link, err := link.AttachXDP(link.XDPOptions{
-	// 		Program:   objs.XdpFirewall,
-	// 		Interface: iface.Index,
-	// 	})
-	// 	if err != nil {
-	// 		log.Panicf("could not attach XDP program: %s", err)
-	// 	}
-	//  collector.links = append(collector.links, link)
-	// }
+	ingressLink, err := link.AttachTCX(link.TCXOptions{
+		Program:   collector.objs.TcPacketCounterIngress,
+		Attach:    ebpf.AttachTCXIngress,
+		Interface: iface.Index,
+	})
+	if err != nil {
+		return fmt.Errorf("could not attach TCX ingress program: %w", err)
+	}
 
-	{
-		link, err := link.AttachTCX(link.TCXOptions{
-			Program:   collector.objs.TcPacketCounterIngress,
-			Attach:    ebpf.AttachTCXIngress,
-			Interface: iface.Index,
-		})
-		if err != nil {
-			return fmt.Errorf("could not attach XDP program: %w", err)
-		}
-		collector.links = append(collector.links, link)
+	egressLink, err := link.AttachTCX(link.TCXOptions{
+		Program:   collector.objs.TcPacketCounterEgress,
+		Attach:    ebpf.AttachTCXEgress,
+		Interface: iface.Index,
+	})
+	if err != nil {
+		_ = ingressLink.Close()
+		return fmt.Errorf("could not attach TCX egress program: %w", err)
 	}
-	{
-		link, err := link.AttachTCX(link.TCXOptions{
-			Program:   collector.objs.TcPacketCounterEgress,
-			Attach:    ebpf.AttachTCXEgress,
-			Interface: iface.Index,
-		})
-		if err != nil {
-			return fmt.Errorf("could not attach XDP program: %w", err)
-		}
-		collector.links = append(collector.links, link)
-	}
+
+	collector.links = append(collector.links, ingressLink, egressLink)
 	return nil
 }
 
 func int2ip4(nn uint32) net.IP {
 	ip := make(net.IP, 4)
-	binary.NativeEndian.PutUint32(ip, nn)
+	binary.LittleEndian.PutUint32(ip, nn)
 	return ip
 }

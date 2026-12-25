@@ -78,6 +78,28 @@ func TestParseTargetConfigs(t *testing.T) {
 	if cfgs[3].Type != ProbeTCP || cfgs[3].Target != "127.0.0.1:8080" {
 		t.Errorf("expected tcp 127.0.0.1:8080, got %+v", cfgs[3])
 	}
+
+	// Bare IPv6 should be parsed as ICMP, not TCP
+	v6, err := ParseTargetConfigs("2606:4700:4700::1111")
+	if err != nil || len(v6) != 1 || v6[0].Type != ProbeICMP {
+		t.Fatalf("expected bare IPv6 as ICMP, got %+v (err=%v)", v6, err)
+	}
+	// Empty target must fail
+	if _, err := ParseTargetConfigs("icmp:"); err == nil {
+		t.Errorf("expected error for empty icmp target")
+	}
+}
+
+func TestStripIPv4Header(t *testing.T) {
+	// IPv4 header with IHL=6 (24 bytes, 4 bytes of options) + 8-byte ICMP echo reply
+	pkt := make([]byte, 32)
+	pkt[0] = 0x46
+	pkt[24] = 0x00 // ICMP Echo Reply type
+	pkt[25] = 0x00
+	got := stripIPv4Header(pkt)
+	if len(got) != 8 {
+		t.Fatalf("expected 8-byte ICMP payload after 24-byte IPv4 header, got %d", len(got))
+	}
 }
 
 func TestProbeDNS_CustomServer(t *testing.T) {

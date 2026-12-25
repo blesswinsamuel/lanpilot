@@ -77,7 +77,7 @@ func ReadSystemHealth(diskPath string) SystemHealth {
 		diskPath = "/"
 	}
 	var stat syscall.Statfs_t
-	if err := syscall.Statfs(diskPath, &stat); err == nil {
+	if err := syscall.Statfs(diskPath, &stat); err == nil && stat.Bsize > 0 {
 		h.DiskTotalBytes = stat.Blocks * uint64(stat.Bsize)
 		h.DiskAvailBytes = stat.Bavail * uint64(stat.Bsize)
 	}

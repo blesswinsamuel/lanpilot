@@ -3,6 +3,7 @@ package lanpilot
 import (
 	"bufio"
 	"io"
+	"net"
 	"os"
 	"sort"
 	"strconv"
@@ -37,12 +38,22 @@ func ReadConntrack(path, ipFilter, protoFilter string, limit int) ([]ConntrackEn
 	return ParseConntrack(f, ipFilter, protoFilter, limit)
 }
 
+func normalizeIPStr(raw string) string {
+	s := strings.TrimSpace(raw)
+	if ip := net.ParseIP(s); ip != nil {
+		return ip.String()
+	}
+	return s
+}
+
 // ParseConntrack parses Linux /proc/net/nf_conntrack text lines.
 func ParseConntrack(r io.Reader, ipFilter, protoFilter string, limit int) ([]ConntrackEntry, error) {
-	ipFilter = strings.TrimSpace(ipFilter)
+	ipFilter = normalizeIPStr(ipFilter)
 	protoFilter = strings.ToUpper(strings.TrimSpace(protoFilter))
-	if limit <= 0 || limit > 1000 {
+	if limit <= 0 {
 		limit = 200
+	} else if limit > 1000 {
+		limit = 1000
 	}
 
 	var entries []ConntrackEntry
@@ -76,6 +87,7 @@ func ParseConntrack(r io.Reader, ipFilter, protoFilter string, limit int) ([]Con
 		}
 
 		var e ConntrackEntry
+		var replySrcIP, replyDstIP string
 		e.Protocol = proto
 		e.State = state
 		e.TimeoutSec = timeout
@@ -91,15 +103,18 @@ func ParseConntrack(r io.Reader, ipFilter, protoFilter string, limit int) ([]Con
 			switch k {
 			case "src":
 				if seenSrc == 0 {
-					e.SrcIP = v
+					e.SrcIP = normalizeIPStr(v)
 					dir = 0
 				} else {
+					replySrcIP = normalizeIPStr(v)
 					dir = 1
 				}
 				seenSrc++
 			case "dst":
 				if dir == 0 {
-					e.DstIP = v
+					e.DstIP = normalizeIPStr(v)
+				} else {
+					replyDstIP = normalizeIPStr(v)
 				}
 			case "sport":
 				if dir == 0 {
@@ -129,7 +144,9 @@ func ParseConntrack(r io.Reader, ipFilter, protoFilter string, limit int) ([]Con
 		if e.SrcIP == "" && e.DstIP == "" {
 			continue
 		}
-		if ipFilter != "" && e.SrcIP != ipFilter && e.DstIP != ipFilter {
+		if ipFilter != "" &&
+			e.SrcIP != ipFilter && e.DstIP != ipFilter &&
+			replySrcIP != ipFilter && replyDstIP != ipFilter {
 			continue
 		}
 

@@ -4,6 +4,7 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"strings"
 	"sync"
 	"time"
@@ -71,38 +72,47 @@ func ParseTargetConfigs(raw string) ([]TargetConfig, error) {
 		}
 
 		var cfg TargetConfig
-		if strings.HasPrefix(item, "icmp:") {
+		switch {
+		case strings.HasPrefix(item, "icmp:"):
 			cfg.Type = ProbeICMP
-			cfg.Target = strings.TrimPrefix(item, "icmp:")
+			cfg.Target = strings.TrimSpace(strings.TrimPrefix(item, "icmp:"))
 			cfg.Name = "ICMP (" + cfg.Target + ")"
-		} else if strings.HasPrefix(item, "dns:") {
+		case strings.HasPrefix(item, "dns:"):
 			cfg.Type = ProbeDNS
-			cfg.Target = strings.TrimPrefix(item, "dns:")
+			cfg.Target = strings.TrimSpace(strings.TrimPrefix(item, "dns:"))
 			if strings.Contains(cfg.Target, "@") {
 				parts := strings.SplitN(cfg.Target, "@", 2)
 				cfg.Name = "DNS (" + parts[0] + " via " + parts[1] + ")"
 			} else {
 				cfg.Name = "DNS (" + cfg.Target + ")"
 			}
-		} else if strings.HasPrefix(item, "http:") || strings.HasPrefix(item, "https:") {
+		case strings.HasPrefix(item, "http://"), strings.HasPrefix(item, "https://"):
 			cfg.Type = ProbeHTTP
 			cfg.Target = item
-			if strings.HasPrefix(item, "http:http://") || strings.HasPrefix(item, "http:https://") {
-				cfg.Target = strings.TrimPrefix(item, "http:")
-			}
 			cfg.Name = "HTTP (" + cfg.Target + ")"
-		} else if strings.HasPrefix(item, "tcp:") {
+		case strings.HasPrefix(item, "http:http://"), strings.HasPrefix(item, "http:https://"):
+			cfg.Type = ProbeHTTP
+			cfg.Target = strings.TrimSpace(strings.TrimPrefix(item, "http:"))
+			cfg.Name = "HTTP (" + cfg.Target + ")"
+		case strings.HasPrefix(item, "tcp:"):
 			cfg.Type = ProbeTCP
-			cfg.Target = strings.TrimPrefix(item, "tcp:")
+			cfg.Target = strings.TrimSpace(strings.TrimPrefix(item, "tcp:"))
 			cfg.Name = "TCP (" + cfg.Target + ")"
-		} else if strings.Contains(item, ":") {
-			cfg.Type = ProbeTCP
-			cfg.Target = item
-			cfg.Name = "TCP (" + item + ")"
-		} else {
+		case net.ParseIP(item) != nil:
 			cfg.Type = ProbeICMP
 			cfg.Target = item
 			cfg.Name = "ICMP (" + item + ")"
+		case strings.Contains(item, ":"):
+			cfg.Type = ProbeTCP
+			cfg.Target = item
+			cfg.Name = "TCP (" + item + ")"
+		default:
+			cfg.Type = ProbeICMP
+			cfg.Target = item
+			cfg.Name = "ICMP (" + item + ")"
+		}
+		if cfg.Target == "" {
+			return nil, fmt.Errorf("empty target in %q", item)
 		}
 
 		configs = append(configs, cfg)
@@ -271,21 +281,37 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 	store := c.outageStore
 	activeOutageID := c.currentOutageID
 	sink := c.sampleSink
+	transitioned := confirmedStatus != prevStatus
+	if transitioned && activeOutageID > 0 {
+		c.currentOutageID = 0
+	}
+	c.statusMu.Unlock()
 
-	if confirmedStatus != prevStatus {
-		log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, confirmedStatus, reason)
+	// Perform outage DB writes and logging outside statusMu.
+	if transitioned {
+		if confirmedStatus == "operational" {
+			log.Printf("Internet health transition: %s -> %s (recovered)", prevStatus, confirmedStatus)
+		} else {
+			log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, confirmedStatus, reason)
+		}
 		if activeOutageID > 0 && store != nil {
-			_ = store.RecordOutageEnd(activeOutageID, now)
-			c.currentOutageID = 0
+			if err := store.RecordOutageEnd(activeOutageID, now); err != nil {
+				log.Printf("warn: failed recording outage end for %d: %v", activeOutageID, err)
+			}
 		}
 		if confirmedStatus != "operational" && store != nil {
 			newID, err := store.RecordOutageStart(confirmedStatus, reason, now)
-			if err == nil {
-				c.currentOutageID = newID
+			if err != nil {
+				log.Printf("warn: failed recording outage start: %v", err)
+			} else {
+				c.statusMu.Lock()
+				if c.currentStatus == confirmedStatus && c.currentOutageID == 0 {
+					c.currentOutageID = newID
+				}
+				c.statusMu.Unlock()
 			}
 		}
 	}
-	c.statusMu.Unlock()
 
 	statusGaugeVal := 1.0
 	if confirmedStatus == "down" {

@@ -30,4 +30,13 @@ ipv4     2 udp      17 29 src=10.100.50.53 dst=8.8.8.8 sport=53210 dport=53 pack
 	if len(filtered) != 1 || filtered[0].DstPort != 53 {
 		t.Errorf("unexpected filtered entries: %+v", filtered)
 	}
+
+	// Reply-tuple IP filter (e.g. WAN NAT IP 203.0.113.1)
+	natFiltered, err := ParseConntrack(strings.NewReader(sample), "203.0.113.1", "tcp", 2000)
+	if err != nil {
+		t.Fatalf("ParseConntrack NAT filtered failed: %v", err)
+	}
+	if len(natFiltered) != 1 || natFiltered[0].SrcIP != "10.100.10.10" {
+		t.Errorf("expected reply-tuple match, got %+v", natFiltered)
+	}
 }

@@ -201,9 +201,10 @@ probeLoop:
 				replyID := binary.BigEndian.Uint16(icmpPkt[4:6])
 				replySeq := binary.BigEndian.Uint16(icmpPkt[6:8])
 				if replyID == id && replySeq == seq {
-					_ = peer
-					rtts = append(rtts, rtt)
-					break
+					if peerIP, ok := peer.(*net.IPAddr); !ok || peerIP.IP.Equal(ipAddr.IP) {
+						rtts = append(rtts, rtt)
+						break
+					}
 				}
 			}
 		}
@@ -293,9 +294,15 @@ func probeDNS(ctx context.Context, target string, timeout time.Duration) ProbeRe
 		parts := strings.SplitN(target, "@", 2)
 		domain = parts[0]
 		dnsServer = parts[1]
-		if !strings.Contains(dnsServer, ":") {
-			dnsServer = net.JoinHostPort(dnsServer, "53")
+		var hostAddr string
+		if ip := net.ParseIP(dnsServer); ip != nil {
+			hostAddr = net.JoinHostPort(ip.String(), "53")
+		} else if _, _, err := net.SplitHostPort(dnsServer); err != nil {
+			hostAddr = net.JoinHostPort(dnsServer, "53")
+		} else {
+			hostAddr = dnsServer
 		}
+		dnsServer = hostAddr
 	}
 
 	lookupCtx, cancel := context.WithTimeout(ctx, timeout)
@@ -335,6 +342,16 @@ func probeDNS(ctx context.Context, target string, timeout time.Duration) ProbeRe
 	return res
 }
 
+var sharedProbeHTTPClient = &http.Client{
+	Transport: &http.Transport{
+		DisableKeepAlives: true,
+		MaxIdleConns:      10,
+	},
+	CheckRedirect: func(req *http.Request, via []*http.Request) error {
+		return errors.New("redirect detected (possible captive portal)")
+	},
+}
+
 // probeHTTP performs a lightweight GET request checking for 204 or 200.
 func probeHTTP(ctx context.Context, urlStr string, timeout time.Duration) ProbeResult {
 	now := time.Now()
@@ -353,19 +370,8 @@ func probeHTTP(ctx context.Context, urlStr string, timeout time.Duration) ProbeR
 		return res
 	}
 
-	client := &http.Client{
-		Timeout: timeout,
-		Transport: &http.Transport{
-			DisableKeepAlives: true,
-		},
-		CheckRedirect: func(req *http.Request, via []*http.Request) error {
-			// Do not follow redirects (captive portal detection)
-			return errors.New("redirect detected (possible captive portal)")
-		},
-	}
-
 	t0 := time.Now()
-	resp, err := client.Do(req)
+	resp, err := sharedProbeHTTPClient.Do(req)
 	rtt := time.Since(t0)
 
 	if err != nil {

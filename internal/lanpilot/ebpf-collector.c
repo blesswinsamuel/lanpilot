@@ -8,7 +8,6 @@
 #include <linux/if_ether.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
-#include <linux/tcp.h>
 #include <linux/pkt_cls.h>
 
 #ifndef ETH_P_8021Q
@@ -37,14 +36,14 @@ struct packet_stats_value {
 };
 
 struct {
-  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(type, BPF_MAP_TYPE_LRU_PERCPU_HASH);
   __uint(max_entries, 16384);
   __type(key, struct packet_stats_key);
   __type(value, struct packet_stats_value);
 } packet_stats_ingress SEC(".maps");
 
 struct {
-  __uint(type, BPF_MAP_TYPE_LRU_HASH);
+  __uint(type, BPF_MAP_TYPE_LRU_PERCPU_HASH);
   __uint(max_entries, 16384);
   __type(key, struct packet_stats_key);
   __type(value, struct packet_stats_value);
@@ -57,18 +56,17 @@ static __always_inline void update_packet_stats(void *packet_stats, struct packe
   struct packet_stats_value *value = bpf_map_lookup_elem(packet_stats, key);
 
   if (value) {
-    __sync_fetch_and_add(&value->packets, 1);
-    __sync_fetch_and_add(&value->bytes, bytes);
+    // Per-CPU hash map: no cross-CPU contention or atomic instructions required.
+    value->packets += 1;
+    value->bytes += bytes;
   } else {
     struct packet_stats_value newval = {1, bytes};
-
     int ret = bpf_map_update_elem(packet_stats, key, &newval, BPF_NOEXIST);
     if (ret != 0) {
-      // In case of concurrent insert on another CPU, lookup again and add atomically
       value = bpf_map_lookup_elem(packet_stats, key);
       if (value) {
-        __sync_fetch_and_add(&value->packets, 1);
-        __sync_fetch_and_add(&value->bytes, bytes);
+        value->packets += 1;
+        value->bytes += bytes;
       }
     }
   }
@@ -85,14 +83,17 @@ static __always_inline void process_eth(void *packet_stats, void *data, void *da
   __u16 eth_proto = bpf_ntohs(eth->h_proto);
   void *l3_data = (void *)eth + sizeof(struct ethhdr);
 
-  // Unwrap 802.1Q or 802.1ad VLAN tags if present
-  if (eth_proto == ETH_P_8021Q || eth_proto == ETH_P_8021AD) {
-    struct vlan_hdr *vlan = l3_data;
-    if ((void *)vlan + sizeof(struct vlan_hdr) > data_end) {
-      return;
+  // Unwrap up to two 802.1Q or 802.1ad (QinQ) VLAN tags
+#pragma unroll
+  for (int i = 0; i < 2; i++) {
+    if (eth_proto == ETH_P_8021Q || eth_proto == ETH_P_8021AD) {
+      struct vlan_hdr *vlan = l3_data;
+      if ((void *)vlan + sizeof(struct vlan_hdr) > data_end) {
+        return;
+      }
+      eth_proto = bpf_ntohs(vlan->h_vlan_encapsulated_proto);
+      l3_data = (void *)vlan + sizeof(struct vlan_hdr);
     }
-    eth_proto = bpf_ntohs(vlan->h_vlan_encapsulated_proto);
-    l3_data = (void *)vlan + sizeof(struct vlan_hdr);
   }
 
   // Process IPv4 and IPv6
@@ -102,7 +103,7 @@ static __always_inline void process_eth(void *packet_stats, void *data, void *da
       if ((void *)ip + sizeof(struct iphdr) > data_end) {
         return;
       }
-      if (ip->ihl < 5) {
+      if (ip->version != 4 || ip->ihl < 5) {
         return;
       }
       __u32 ip_hdr_len = ((__u32)ip->ihl) * 4;

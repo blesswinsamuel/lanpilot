@@ -30,3 +30,22 @@ func TestGetDevices_IgnoresNullHWAddr(t *testing.T) {
 		t.Errorf("expected IsValid=true for flag 0x2")
 	}
 }
+
+func TestGetDevices_BitmaskFlagAndLowercase(t *testing.T) {
+	tmpDir := t.TempDir()
+	arpPath := filepath.Join(tmpDir, "arp")
+	contents := "IP address       HW type     Flags       HW address            Mask     Device\n10.0.0.5 0x1 0x6 AA:BB:CC:DD:EE:01 * br-lan\n10.0.0.6 0x1 0x0 AA:BB:CC:DD:EE:02 * br-lan\n"
+	if err := os.WriteFile(arpPath, []byte(contents), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	devices := NewArpCollector(arpPath).GetDevices()
+	if len(devices) != 2 {
+		t.Fatalf("expected 2 entries, got %d", len(devices))
+	}
+	if !devices[0].IsValid || devices[0].HWAddr != "aa:bb:cc:dd:ee:01" {
+		t.Errorf("expected permanent entry valid and lowercased, got %+v", devices[0])
+	}
+	if devices[1].IsValid {
+		t.Errorf("expected flag 0x0 invalid, got %+v", devices[1])
+	}
+}

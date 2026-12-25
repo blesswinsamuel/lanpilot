@@ -35,6 +35,7 @@ type DHCPLeaseManager struct {
 	filePath string
 	mu       sync.RWMutex
 	lastMod  time.Time
+	lastSize int64
 	cached   []DHCPLease
 }
 
@@ -66,29 +67,28 @@ func (m *DHCPLeaseManager) GetLeases() ([]DHCPLease, error) {
 		return nil, nil
 	}
 
-	info, err := os.Stat(m.filePath)
-	if err != nil {
-		return nil, nil
-	}
-
-	m.mu.RLock()
-	if !info.ModTime().After(m.lastMod) && m.cached != nil {
-		cached := make([]DHCPLease, len(m.cached))
-		copy(cached, m.cached)
-		m.mu.RUnlock()
-		return cached, nil
-	}
-	m.mu.RUnlock()
-
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	f, err := os.Open(m.filePath)
 	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, nil
+		}
 		log.Printf("warn: failed opening dhcp lease file %s: %v", m.filePath, err)
 		return nil, err
 	}
 	defer f.Close()
+
+	info, err := f.Stat()
+	if err != nil {
+		return nil, err
+	}
+	if m.cached != nil && !info.ModTime().After(m.lastMod) && info.Size() == m.lastSize {
+		cached := make([]DHCPLease, len(m.cached))
+		copy(cached, m.cached)
+		return cached, nil
+	}
 
 	leases, err := parseDnsmasqLeases(f)
 	if err != nil {
@@ -97,6 +97,7 @@ func (m *DHCPLeaseManager) GetLeases() ([]DHCPLease, error) {
 	}
 
 	m.lastMod = info.ModTime()
+	m.lastSize = info.Size()
 	m.cached = leases
 	res := make([]DHCPLease, len(leases))
 	copy(res, leases)
@@ -155,7 +156,11 @@ func parseDnsmasqLeases(r io.Reader) ([]DHCPLease, error) {
 			}
 		}
 
-		hwStr := strings.ToLower(fields[1])
+		hw, err := net.ParseMAC(strings.TrimSpace(fields[1]))
+		if err != nil {
+			continue
+		}
+		hwStr := strings.ToLower(hw.String())
 		ipStr := fields[2]
 		if net.ParseIP(ipStr) == nil {
 			continue
