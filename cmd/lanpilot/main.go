@@ -433,4 +433,6 @@ func main() {
 	if err := server.Shutdown(shutdownCtx); err != nil {
 		log.Printf("graceful shutdown failed: %v", err)
 	}
+	sampler.Wait()
+	tsdbDB.Wait()
 }

@@ -3,6 +3,7 @@ package tsdb
 import (
 	"context"
 	"log"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -10,6 +11,19 @@ import (
 
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
 )
+
+// Narrow provider interfaces decouple Sampler from concrete collector implementations.
+type FlowProvider interface {
+	GetFlowStats() []lanpilot.FlowStat
+}
+
+type DeviceProvider interface {
+	GetDevices() []lanpilot.ArpDeviceEntry
+}
+
+type HealthProvider interface {
+	GetOverallHealth() lanpilot.OverallHealth
+}
 
 type LiveRates struct {
 	DownloadBytesPerSec   float64
@@ -114,10 +128,13 @@ type devPacketCounts struct {
 
 type Sampler struct {
 	db              *DB
-	ebpfCollector   *lanpilot.EbpfCollector
-	arpCollector    *lanpilot.ArpCollector
-	internetChecker *lanpilot.InternetChecker
+	flowProvider    FlowProvider
+	deviceProvider  DeviceProvider
+	healthProvider  HealthProvider
 	interval        time.Duration
+
+	sampleMu sync.Mutex // serializes SampleOnce calls
+	wg       sync.WaitGroup
 
 	mu          sync.RWMutex
 	liveRates   LiveRates
@@ -169,22 +186,28 @@ func normalizeProtocol(proto string) string {
 	}
 }
 
+func isExternalEndpoint(ip string) bool {
+	return ip == "" || ip == "internet" || ip == "ipv6"
+}
+
 func NewSampler(
 	db *DB,
-	ebpf *lanpilot.EbpfCollector,
-	arp *lanpilot.ArpCollector,
-	checker *lanpilot.InternetChecker,
+	flows FlowProvider,
+	devices DeviceProvider,
+	health HealthProvider,
 	interval time.Duration,
 ) *Sampler {
 	if interval <= 0 {
 		interval = 15 * time.Second
 	}
-	db.SetSampleInterval(interval)
+	if db != nil {
+		db.SetSampleInterval(interval)
+	}
 	return &Sampler{
 		db:                db,
-		ebpfCollector:     ebpf,
-		arpCollector:      arp,
-		internetChecker:   checker,
+		flowProvider:      flows,
+		deviceProvider:    devices,
+		healthProvider:    health,
 		interval:          interval,
 		deviceRates:       make(map[string]DeviceRate),
 		prevDeviceBytes:   make(map[string]devByteCounts),
@@ -206,29 +229,42 @@ func (s *Sampler) GetDeviceRates() map[string]DeviceRate {
 	defer s.mu.RUnlock()
 	res := make(map[string]DeviceRate, len(s.deviceRates))
 	for k, v := range s.deviceRates {
-		res[k] = v
+		cp := v
+		if v.Protocols != nil {
+			cp.Protocols = slices.Clone(v.Protocols)
+		}
+		if v.Peers != nil {
+			cp.Peers = slices.Clone(v.Peers)
+		}
+		res[k] = cp
 	}
 	return res
 }
 
 func (s *Sampler) SampleOnce() {
+	s.sampleMu.Lock()
+	defer s.sampleMu.Unlock()
+
 	now := time.Now()
 	var samples []Sample
 
 	// 1. Gather Traffic Stats
-	flows := s.ebpfCollector.GetFlowStats()
+	var flows []lanpilot.FlowStat
+	if s.flowProvider != nil {
+		flows = s.flowProvider.GetFlowStats()
+	}
+
 	var curWanDlBytes, curWanUlBytes uint64
 	var curLanDlBytes, curLanUlBytes uint64
 	var curWanDlPackets, curWanUlPackets uint64
 	var curLanDlPackets, curLanUlPackets uint64
-	var curIngressPackets, curEgressPackets uint64
 	curDeviceBytes := make(map[string]devByteCounts)
 	curDevicePackets := make(map[string]devPacketCounts)
 	curDeviceProto := make(map[string]map[string]trafficStats)
 	curDevicePeers := make(map[string]map[string]trafficStats)
 
 	addProto := func(ip, proto string, dlB, ulB, dlP, ulP uint64) {
-		if ip == "" || ip == "internet" {
+		if isExternalEndpoint(ip) {
 			return
 		}
 		m, ok := curDeviceProto[ip]
@@ -245,7 +281,7 @@ func (s *Sampler) SampleOnce() {
 	}
 
 	addPeer := func(ip, peerIP string, sentB, rcvdB, sentP, rcvdP uint64) {
-		if ip == "" || ip == "internet" || peerIP == "" || peerIP == "internet" || ip == peerIP {
+		if isExternalEndpoint(ip) || isExternalEndpoint(peerIP) || ip == peerIP {
 			return
 		}
 		m, ok := curDevicePeers[ip]
@@ -262,17 +298,16 @@ func (s *Sampler) SampleOnce() {
 	}
 
 	for _, f := range flows {
-		if f.Direction == "ingress" {
-			curIngressPackets += f.Packets
-		} else if f.Direction == "egress" {
-			curEgressPackets += f.Packets
-		}
-
 		proto := normalizeProtocol(f.IPProto)
-		isLanToLan := f.SrcIP != "" && f.SrcIP != "internet" && f.DstIP != "" && f.DstIP != "internet"
+		srcExt := isExternalEndpoint(f.SrcIP)
+		dstExt := isExternalEndpoint(f.DstIP)
 
-		if isLanToLan {
-			// Device-to-Device (LAN)
+		if !srcExt && !dstExt {
+			// LAN-to-LAN packets traverse both TC ingress and egress; count once on ingress
+			// (or when Direction is unset in unit tests) to avoid double counting.
+			if f.Direction == "egress" {
+				continue
+			}
 			curLanDlBytes += f.Bytes
 			curLanUlBytes += f.Bytes
 			curLanDlPackets += f.Packets
@@ -294,15 +329,11 @@ func (s *Sampler) SampleOnce() {
 			dDevP.lanDl += f.Packets
 			curDevicePackets[f.DstIP] = dDevP
 
-			// Track protocols for LAN devices
 			addProto(f.SrcIP, proto, 0, f.Bytes, 0, f.Packets)
 			addProto(f.DstIP, proto, f.Bytes, 0, f.Packets, 0)
-
-			// Track peer communication
 			addPeer(f.SrcIP, f.DstIP, f.Bytes, 0, f.Packets, 0)
 			addPeer(f.DstIP, f.SrcIP, 0, f.Bytes, 0, f.Packets)
-		} else if f.SrcIP != "" && f.SrcIP != "internet" && (f.DstIP == "internet" || f.DstIP == "") {
-			// Device uploading to Internet (WAN Upload)
+		} else if !srcExt && dstExt {
 			curWanUlBytes += f.Bytes
 			curWanUlPackets += f.Packets
 
@@ -315,8 +346,7 @@ func (s *Sampler) SampleOnce() {
 			curDevicePackets[f.SrcIP] = sDevP
 
 			addProto(f.SrcIP, proto, 0, f.Bytes, 0, f.Packets)
-		} else if f.DstIP != "" && f.DstIP != "internet" && (f.SrcIP == "internet" || f.SrcIP == "") {
-			// Device downloading from Internet (WAN Download)
+		} else if srcExt && !dstExt {
 			curWanDlBytes += f.Bytes
 			curWanDlPackets += f.Packets
 
@@ -334,274 +364,175 @@ func (s *Sampler) SampleOnce() {
 
 	curIngressBytes := curWanDlBytes + curLanDlBytes
 	curEgressBytes := curWanUlBytes + curLanUlBytes
+	curIngressPackets := curWanDlPackets + curLanDlPackets
+	curEgressPackets := curWanUlPackets + curLanUlPackets
 
 	var dlBytesRate, ulBytesRate, dlPktsRate, ulPktsRate float64
 	var wanDlRate, wanUlRate, lanDlRate, lanUlRate float64
 	var wanDlPktsRate, wanUlPktsRate, lanDlPktsRate, lanUlPktsRate float64
 	var devSamples []Sample
-	s.mu.Lock()
-	if !s.prevTime.IsZero() {
+	hasDelta := !s.prevTime.IsZero() && now.Sub(s.prevTime) > 0
+
+	if hasDelta {
 		dt := now.Sub(s.prevTime).Seconds()
-		if dt > 0 {
-			if curWanDlBytes >= s.prevWanDlBytes {
-				wanDlRate = float64(curWanDlBytes-s.prevWanDlBytes) / dt
+		rate := func(cur, prev uint64) float64 {
+			if cur >= prev {
+				return float64(cur-prev) / dt
 			}
-			if curWanUlBytes >= s.prevWanUlBytes {
-				wanUlRate = float64(curWanUlBytes-s.prevWanUlBytes) / dt
-			}
-			if curLanDlBytes >= s.prevLanDlBytes {
-				lanDlRate = float64(curLanDlBytes-s.prevLanDlBytes) / dt
-			}
-			if curLanUlBytes >= s.prevLanUlBytes {
-				lanUlRate = float64(curLanUlBytes-s.prevLanUlBytes) / dt
-			}
-			dlBytesRate = wanDlRate + lanDlRate
-			ulBytesRate = wanUlRate + lanUlRate
-
-			if curIngressPackets >= s.prevIngressPackets {
-				dlPktsRate = float64(curIngressPackets-s.prevIngressPackets) / dt
-			}
-			if curEgressPackets >= s.prevEgressPackets {
-				ulPktsRate = float64(curEgressPackets-s.prevEgressPackets) / dt
-			}
-			if curWanDlPackets >= s.prevWanDlPackets {
-				wanDlPktsRate = float64(curWanDlPackets-s.prevWanDlPackets) / dt
-			}
-			if curWanUlPackets >= s.prevWanUlPackets {
-				wanUlPktsRate = float64(curWanUlPackets-s.prevWanUlPackets) / dt
-			}
-			if curLanDlPackets >= s.prevLanDlPackets {
-				lanDlPktsRate = float64(curLanDlPackets-s.prevLanDlPackets) / dt
-			}
-			if curLanUlPackets >= s.prevLanUlPackets {
-				lanUlPktsRate = float64(curLanUlPackets-s.prevLanUlPackets) / dt
-			}
-
-			// Calculate per-device rates
-			curDevRates := make(map[string]DeviceRate)
-			allIPs := make(map[string]struct{})
-			for ip := range curDeviceBytes {
-				allIPs[ip] = struct{}{}
-			}
-			for ip := range s.prevDeviceBytes {
-				allIPs[ip] = struct{}{}
-			}
-
-			for ip := range allIPs {
-				curB := curDeviceBytes[ip]
-				prevB := s.prevDeviceBytes[ip]
-				var dWanDl, dWanUl, dLanDl, dLanUl float64
-				if curB.wanDl >= prevB.wanDl {
-					dWanDl = float64(curB.wanDl-prevB.wanDl) / dt
-				}
-				if curB.wanUl >= prevB.wanUl {
-					dWanUl = float64(curB.wanUl-prevB.wanUl) / dt
-				}
-				if curB.lanDl >= prevB.lanDl {
-					dLanDl = float64(curB.lanDl-prevB.lanDl) / dt
-				}
-				if curB.lanUl >= prevB.lanUl {
-					dLanUl = float64(curB.lanUl-prevB.lanUl) / dt
-				}
-
-				curP := curDevicePackets[ip]
-				prevP := s.prevDevicePackets[ip]
-				var dWanDlP, dWanUlP, dLanDlP, dLanUlP float64
-				if curP.wanDl >= prevP.wanDl {
-					dWanDlP = float64(curP.wanDl-prevP.wanDl) / dt
-				}
-				if curP.wanUl >= prevP.wanUl {
-					dWanUlP = float64(curP.wanUl-prevP.wanUl) / dt
-				}
-				if curP.lanDl >= prevP.lanDl {
-					dLanDlP = float64(curP.lanDl-prevP.lanDl) / dt
-				}
-				if curP.lanUl >= prevP.lanUl {
-					dLanUlP = float64(curP.lanUl-prevP.lanUl) / dt
-				}
-
-				devDlRate := dWanDl + dLanDl
-				devUlRate := dWanUl + dLanUl
-				devDlPktsRate := dWanDlP + dLanDlP
-				devUlPktsRate := dWanUlP + dLanUlP
-
-				// Compute protocol rates & cumulative stats
-				curProtMap := curDeviceProto[ip]
-				prevProtMap := s.prevDeviceProto[ip]
-				var protoStatsList []ProtocolStats
-				for pName, curP := range curProtMap {
-					prevP := prevProtMap[pName]
-					var dlBRate, ulBRate, dlPRate, ulPRate float64
-					if curP.dlBytes >= prevP.dlBytes {
-						dlBRate = float64(curP.dlBytes-prevP.dlBytes) / dt
-					}
-					if curP.ulBytes >= prevP.ulBytes {
-						ulBRate = float64(curP.ulBytes-prevP.ulBytes) / dt
-					}
-					if curP.dlPackets >= prevP.dlPackets {
-						dlPRate = float64(curP.dlPackets-prevP.dlPackets) / dt
-					}
-					if curP.ulPackets >= prevP.ulPackets {
-						ulPRate = float64(curP.ulPackets-prevP.ulPackets) / dt
-					}
-					protoStatsList = append(protoStatsList, ProtocolStats{
-						Protocol:              pName,
-						DownloadBytes:         curP.dlBytes,
-						UploadBytes:           curP.ulBytes,
-						DownloadPackets:       curP.dlPackets,
-						UploadPackets:         curP.ulPackets,
-						DownloadBytesPerSec:   dlBRate,
-						UploadBytesPerSec:     ulBRate,
-						DownloadPacketsPerSec: dlPRate,
-						UploadPacketsPerSec:   ulPRate,
-					})
-				}
-				sort.Slice(protoStatsList, func(a, b int) bool {
-					return (protoStatsList[a].DownloadBytes + protoStatsList[a].UploadBytes) > (protoStatsList[b].DownloadBytes + protoStatsList[b].UploadBytes)
-				})
-
-				// Compute peer rates & cumulative stats
-				curPeerMap := curDevicePeers[ip]
-				prevPeerMap := s.prevDevicePeers[ip]
-				var peerStatsList []PeerTrafficStat
-				for peerIP, curPeer := range curPeerMap {
-					prevPeer := prevPeerMap[peerIP]
-					var sentBRate, rcvdBRate, sentPRate, rcvdPRate float64
-					if curPeer.ulBytes >= prevPeer.ulBytes {
-						sentBRate = float64(curPeer.ulBytes-prevPeer.ulBytes) / dt
-					}
-					if curPeer.dlBytes >= prevPeer.dlBytes {
-						rcvdBRate = float64(curPeer.dlBytes-prevPeer.dlBytes) / dt
-					}
-					if curPeer.ulPackets >= prevPeer.ulPackets {
-						sentPRate = float64(curPeer.ulPackets-prevPeer.ulPackets) / dt
-					}
-					if curPeer.dlPackets >= prevPeer.dlPackets {
-						rcvdPRate = float64(curPeer.dlPackets-prevPeer.dlPackets) / dt
-					}
-					peerStatsList = append(peerStatsList, PeerTrafficStat{
-						IPAddr:                peerIP,
-						BytesSent:             curPeer.ulBytes,
-						BytesReceived:         curPeer.dlBytes,
-						PacketsSent:           curPeer.ulPackets,
-						PacketsReceived:       curPeer.dlPackets,
-						UploadBytesPerSec:     sentBRate,
-						DownloadBytesPerSec:   rcvdBRate,
-						UploadPacketsPerSec:   sentPRate,
-						DownloadPacketsPerSec: rcvdPRate,
-					})
-				}
-				sort.Slice(peerStatsList, func(a, b int) bool {
-					return (peerStatsList[a].BytesSent + peerStatsList[a].BytesReceived) > (peerStatsList[b].BytesSent + peerStatsList[b].BytesReceived)
-				})
-
-				prevRate := s.deviceRates[ip]
-				if devDlRate > 0 || devUlRate > 0 || devDlPktsRate > 0 || devUlPktsRate > 0 || prevRate.DownloadBytesPerSec > 0 || prevRate.UploadBytesPerSec > 0 || len(protoStatsList) > 0 || len(peerStatsList) > 0 {
-					curDevRates[ip] = DeviceRate{
-						DownloadBytesPerSec:      devDlRate,
-						UploadBytesPerSec:        devUlRate,
-						WanDownloadBytesPerSec:   dWanDl,
-						WanUploadBytesPerSec:     dWanUl,
-						LanDownloadBytesPerSec:   dLanDl,
-						LanUploadBytesPerSec:     dLanUl,
-						DownloadPacketsPerSec:    devDlPktsRate,
-						UploadPacketsPerSec:      devUlPktsRate,
-						WanDownloadPacketsPerSec: dWanDlP,
-						WanUploadPacketsPerSec:   dWanUlP,
-						LanDownloadPacketsPerSec: dLanDlP,
-						LanUploadPacketsPerSec:   dLanUlP,
-						Protocols:                protoStatsList,
-						Peers:                    peerStatsList,
-					}
-					if devDlRate > 0 || prevRate.DownloadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_traffic_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "ingress"},
-							Timestamp: now,
-							Value:     devDlRate,
-						})
-					}
-					if devUlRate > 0 || prevRate.UploadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_traffic_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "egress"},
-							Timestamp: now,
-							Value:     devUlRate,
-						})
-					}
-					if dWanDl > 0 || prevRate.WanDownloadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_wan_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "ingress"},
-							Timestamp: now,
-							Value:     dWanDl,
-						})
-					}
-					if dWanUl > 0 || prevRate.WanUploadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_wan_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "egress"},
-							Timestamp: now,
-							Value:     dWanUl,
-						})
-					}
-					if dLanDl > 0 || prevRate.LanDownloadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_lan_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "ingress"},
-							Timestamp: now,
-							Value:     dLanDl,
-						})
-					}
-					if dLanUl > 0 || prevRate.LanUploadBytesPerSec > 0 {
-						devSamples = append(devSamples, Sample{
-							Metric:    "device_lan_bytes_rate",
-							Labels:    map[string]string{"ip": ip, "direction": "egress"},
-							Timestamp: now,
-							Value:     dLanUl,
-						})
-					}
-					for _, proto := range protoStatsList {
-						if proto.DownloadBytesPerSec > 0 {
-							devSamples = append(devSamples, Sample{
-								Metric:    "device_protocol_bytes_rate",
-								Labels:    map[string]string{"ip": ip, "protocol": proto.Protocol, "direction": "ingress"},
-								Timestamp: now,
-								Value:     proto.DownloadBytesPerSec,
-							})
-						}
-						if proto.UploadBytesPerSec > 0 {
-							devSamples = append(devSamples, Sample{
-								Metric:    "device_protocol_bytes_rate",
-								Labels:    map[string]string{"ip": ip, "protocol": proto.Protocol, "direction": "egress"},
-								Timestamp: now,
-								Value:     proto.UploadBytesPerSec,
-							})
-						}
-					}
-					for _, peer := range peerStatsList {
-						if peer.DownloadBytesPerSec > 0 {
-							devSamples = append(devSamples, Sample{
-								Metric:    "device_peer_bytes_rate",
-								Labels:    map[string]string{"ip": ip, "peer_ip": peer.IPAddr, "direction": "ingress"},
-								Timestamp: now,
-								Value:     peer.DownloadBytesPerSec,
-							})
-						}
-						if peer.UploadBytesPerSec > 0 {
-							devSamples = append(devSamples, Sample{
-								Metric:    "device_peer_bytes_rate",
-								Labels:    map[string]string{"ip": ip, "peer_ip": peer.IPAddr, "direction": "egress"},
-								Timestamp: now,
-								Value:     peer.UploadBytesPerSec,
-							})
-						}
-					}
-				}
-			}
-			s.deviceRates = curDevRates
+			return 0
 		}
+
+		wanDlRate = rate(curWanDlBytes, s.prevWanDlBytes)
+		wanUlRate = rate(curWanUlBytes, s.prevWanUlBytes)
+		lanDlRate = rate(curLanDlBytes, s.prevLanDlBytes)
+		lanUlRate = rate(curLanUlBytes, s.prevLanUlBytes)
+		dlBytesRate = wanDlRate + lanDlRate
+		ulBytesRate = wanUlRate + lanUlRate
+
+		dlPktsRate = rate(curIngressPackets, s.prevIngressPackets)
+		ulPktsRate = rate(curEgressPackets, s.prevEgressPackets)
+		wanDlPktsRate = rate(curWanDlPackets, s.prevWanDlPackets)
+		wanUlPktsRate = rate(curWanUlPackets, s.prevWanUlPackets)
+		lanDlPktsRate = rate(curLanDlPackets, s.prevLanDlPackets)
+		lanUlPktsRate = rate(curLanUlPackets, s.prevLanUlPackets)
+
+		curDevRates := make(map[string]DeviceRate)
+		allIPs := make(map[string]struct{}, len(curDeviceBytes)+len(s.prevDeviceBytes))
+		for ip := range curDeviceBytes {
+			allIPs[ip] = struct{}{}
+		}
+		for ip := range s.prevDeviceBytes {
+			allIPs[ip] = struct{}{}
+		}
+
+		s.mu.RLock()
+		prevDeviceRates := s.deviceRates
+		s.mu.RUnlock()
+
+		for ip := range allIPs {
+			curB := curDeviceBytes[ip]
+			prevB := s.prevDeviceBytes[ip]
+			dWanDl := rate(curB.wanDl, prevB.wanDl)
+			dWanUl := rate(curB.wanUl, prevB.wanUl)
+			dLanDl := rate(curB.lanDl, prevB.lanDl)
+			dLanUl := rate(curB.lanUl, prevB.lanUl)
+
+			curP := curDevicePackets[ip]
+			prevP := s.prevDevicePackets[ip]
+			dWanDlP := rate(curP.wanDl, prevP.wanDl)
+			dWanUlP := rate(curP.wanUl, prevP.wanUl)
+			dLanDlP := rate(curP.lanDl, prevP.lanDl)
+			dLanUlP := rate(curP.lanUl, prevP.lanUl)
+
+			devDlRate := dWanDl + dLanDl
+			devUlRate := dWanUl + dLanUl
+			devDlPktsRate := dWanDlP + dLanDlP
+			devUlPktsRate := dWanUlP + dLanUlP
+
+			curProtMap := curDeviceProto[ip]
+			prevProtMap := s.prevDeviceProto[ip]
+			var protoStatsList []ProtocolStats
+			for pName, curProt := range curProtMap {
+				prevProt := prevProtMap[pName]
+				protoStatsList = append(protoStatsList, ProtocolStats{
+					Protocol:              pName,
+					DownloadBytes:         curProt.dlBytes,
+					UploadBytes:           curProt.ulBytes,
+					DownloadPackets:       curProt.dlPackets,
+					UploadPackets:         curProt.ulPackets,
+					DownloadBytesPerSec:   rate(curProt.dlBytes, prevProt.dlBytes),
+					UploadBytesPerSec:     rate(curProt.ulBytes, prevProt.ulBytes),
+					DownloadPacketsPerSec: rate(curProt.dlPackets, prevProt.dlPackets),
+					UploadPacketsPerSec:   rate(curProt.ulPackets, prevProt.ulPackets),
+				})
+			}
+			sort.Slice(protoStatsList, func(a, b int) bool {
+				return (protoStatsList[a].DownloadBytes + protoStatsList[a].UploadBytes) > (protoStatsList[b].DownloadBytes + protoStatsList[b].UploadBytes)
+			})
+
+			curPeerMap := curDevicePeers[ip]
+			prevPeerMap := s.prevDevicePeers[ip]
+			var peerStatsList []PeerTrafficStat
+			for peerIP, curPeer := range curPeerMap {
+				prevPeer := prevPeerMap[peerIP]
+				peerStatsList = append(peerStatsList, PeerTrafficStat{
+					IPAddr:                peerIP,
+					BytesSent:             curPeer.ulBytes,
+					BytesReceived:         curPeer.dlBytes,
+					PacketsSent:           curPeer.ulPackets,
+					PacketsReceived:       curPeer.dlPackets,
+					UploadBytesPerSec:     rate(curPeer.ulBytes, prevPeer.ulBytes),
+					DownloadBytesPerSec:   rate(curPeer.dlBytes, prevPeer.dlBytes),
+					UploadPacketsPerSec:   rate(curPeer.ulPackets, prevPeer.ulPackets),
+					DownloadPacketsPerSec: rate(curPeer.dlPackets, prevPeer.dlPackets),
+				})
+			}
+			sort.Slice(peerStatsList, func(a, b int) bool {
+				return (peerStatsList[a].BytesSent + peerStatsList[a].BytesReceived) > (peerStatsList[b].BytesSent + peerStatsList[b].BytesReceived)
+			})
+
+			prevRate := prevDeviceRates[ip]
+			if devDlRate > 0 || devUlRate > 0 || devDlPktsRate > 0 || devUlPktsRate > 0 ||
+				prevRate.DownloadBytesPerSec > 0 || prevRate.UploadBytesPerSec > 0 ||
+				len(protoStatsList) > 0 || len(peerStatsList) > 0 {
+				curDevRates[ip] = DeviceRate{
+					DownloadBytesPerSec:      devDlRate,
+					UploadBytesPerSec:        devUlRate,
+					WanDownloadBytesPerSec:   dWanDl,
+					WanUploadBytesPerSec:     dWanUl,
+					LanDownloadBytesPerSec:   dLanDl,
+					LanUploadBytesPerSec:     dLanUl,
+					DownloadPacketsPerSec:    devDlPktsRate,
+					UploadPacketsPerSec:      devUlPktsRate,
+					WanDownloadPacketsPerSec: dWanDlP,
+					WanUploadPacketsPerSec:   dWanUlP,
+					LanDownloadPacketsPerSec: dLanDlP,
+					LanUploadPacketsPerSec:   dLanUlP,
+					Protocols:                protoStatsList,
+					Peers:                    peerStatsList,
+				}
+				if devDlRate > 0 || prevRate.DownloadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceTrafficBytesRate, Labels: map[string]string{"ip": ip, "direction": "ingress"}, Timestamp: now, Value: devDlRate})
+				}
+				if devUlRate > 0 || prevRate.UploadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceTrafficBytesRate, Labels: map[string]string{"ip": ip, "direction": "egress"}, Timestamp: now, Value: devUlRate})
+				}
+				if dWanDl > 0 || prevRate.WanDownloadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceWanBytesRate, Labels: map[string]string{"ip": ip, "direction": "ingress"}, Timestamp: now, Value: dWanDl})
+				}
+				if dWanUl > 0 || prevRate.WanUploadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceWanBytesRate, Labels: map[string]string{"ip": ip, "direction": "egress"}, Timestamp: now, Value: dWanUl})
+				}
+				if dLanDl > 0 || prevRate.LanDownloadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceLanBytesRate, Labels: map[string]string{"ip": ip, "direction": "ingress"}, Timestamp: now, Value: dLanDl})
+				}
+				if dLanUl > 0 || prevRate.LanUploadBytesPerSec > 0 {
+					devSamples = append(devSamples, Sample{Metric: MetricDeviceLanBytesRate, Labels: map[string]string{"ip": ip, "direction": "egress"}, Timestamp: now, Value: dLanUl})
+				}
+				for _, proto := range protoStatsList {
+					if proto.DownloadBytesPerSec > 0 {
+						devSamples = append(devSamples, Sample{Metric: MetricDeviceProtocolBytesRate, Labels: map[string]string{"ip": ip, "protocol": proto.Protocol, "direction": "ingress"}, Timestamp: now, Value: proto.DownloadBytesPerSec})
+					}
+					if proto.UploadBytesPerSec > 0 {
+						devSamples = append(devSamples, Sample{Metric: MetricDeviceProtocolBytesRate, Labels: map[string]string{"ip": ip, "protocol": proto.Protocol, "direction": "egress"}, Timestamp: now, Value: proto.UploadBytesPerSec})
+					}
+				}
+				for _, peer := range peerStatsList {
+					if peer.DownloadBytesPerSec > 0 {
+						devSamples = append(devSamples, Sample{Metric: MetricDevicePeerBytesRate, Labels: map[string]string{"ip": ip, "peer_ip": peer.IPAddr, "direction": "ingress"}, Timestamp: now, Value: peer.DownloadBytesPerSec})
+					}
+					if peer.UploadBytesPerSec > 0 {
+						devSamples = append(devSamples, Sample{Metric: MetricDevicePeerBytesRate, Labels: map[string]string{"ip": ip, "peer_ip": peer.IPAddr, "direction": "egress"}, Timestamp: now, Value: peer.UploadBytesPerSec})
+					}
+				}
+			}
+		}
+
+		s.mu.Lock()
+		s.deviceRates = curDevRates
+		s.mu.Unlock()
 	}
+
 	s.prevDeviceBytes = curDeviceBytes
 	s.prevDevicePackets = curDevicePackets
 	s.prevDeviceProto = curDeviceProto
@@ -619,43 +550,55 @@ func (s *Sampler) SampleOnce() {
 	s.prevIngressPackets = curIngressPackets
 	s.prevEgressPackets = curEgressPackets
 	s.prevTime = now
-	s.mu.Unlock()
 
-	samples = append(samples,
-		Sample{Metric: "traffic_bytes_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: dlBytesRate},
-		Sample{Metric: "traffic_bytes_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: ulBytesRate},
-		Sample{Metric: "traffic_packets_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: dlPktsRate},
-		Sample{Metric: "traffic_packets_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: ulPktsRate},
-		Sample{Metric: "wan_traffic_bytes_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: wanDlRate},
-		Sample{Metric: "wan_traffic_bytes_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: wanUlRate},
-		Sample{Metric: "wan_traffic_packets_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: wanDlPktsRate},
-		Sample{Metric: "wan_traffic_packets_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: wanUlPktsRate},
-		Sample{Metric: "lan_traffic_bytes_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: lanDlRate},
-		Sample{Metric: "lan_traffic_bytes_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: lanUlRate},
-		Sample{Metric: "lan_traffic_packets_rate", Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: lanDlPktsRate},
-		Sample{Metric: "lan_traffic_packets_rate", Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: lanUlPktsRate},
-	)
-	samples = append(samples, devSamples...)
+	// Skip emitting artificial all-zero router samples on the very first baseline tick.
+	if hasDelta {
+		samples = append(samples,
+			Sample{Metric: MetricTrafficBytesRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: dlBytesRate},
+			Sample{Metric: MetricTrafficBytesRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: ulBytesRate},
+			Sample{Metric: MetricTrafficPacketsRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: dlPktsRate},
+			Sample{Metric: MetricTrafficPacketsRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: ulPktsRate},
+			Sample{Metric: MetricWanTrafficBytesRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: wanDlRate},
+			Sample{Metric: MetricWanTrafficBytesRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: wanUlRate},
+			Sample{Metric: MetricWanTrafficPacketsRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: wanDlPktsRate},
+			Sample{Metric: MetricWanTrafficPacketsRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: wanUlPktsRate},
+			Sample{Metric: MetricLanTrafficBytesRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: lanDlRate},
+			Sample{Metric: MetricLanTrafficBytesRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: lanUlRate},
+			Sample{Metric: MetricLanTrafficPacketsRate, Labels: map[string]string{"direction": "ingress"}, Timestamp: now, Value: lanDlPktsRate},
+			Sample{Metric: MetricLanTrafficPacketsRate, Labels: map[string]string{"direction": "egress"}, Timestamp: now, Value: lanUlPktsRate},
+		)
+		samples = append(samples, devSamples...)
+	}
 
 	// 2. Gather Internet Check Stats
-	health := s.internetChecker.GetOverallHealth()
+	var health lanpilot.OverallHealth
+	if s.healthProvider != nil {
+		health = s.healthProvider.GetOverallHealth()
+	}
 
-	// 3. Gather Devices
-	devices := s.arpCollector.GetDevices()
+	// 3. Gather Devices & update knownDeviceState only after DB upsert succeeds.
+	var devices []lanpilot.ArpDeviceEntry
+	if s.deviceProvider != nil {
+		devices = s.deviceProvider.GetDevices()
+	}
 	var validDevices int32
 	var devicesToUpsert []PersistedDevice
+	pendingState := make(map[string]string)
+	activeMACs := make(map[string]bool, len(devices))
 	needsPeriodicRefresh := now.Sub(s.lastDeviceUpsert) >= 5*time.Minute
 
 	for _, d := range devices {
 		if d.IsValid {
 			validDevices++
 		}
-		if d.HWAddr != "" && d.HWAddr != "00:00:00:00:00:00" && (d.Flag&2 != 0 || d.Flag&4 != 0) {
+		mac := strings.ToLower(strings.TrimSpace(d.HWAddr))
+		if mac != "" && mac != "00:00:00:00:00:00" && (d.Flag&2 != 0 || d.Flag&4 != 0) {
+			activeMACs[mac] = true
 			stateSig := d.IPAddr + "|" + d.Device
-			if needsPeriodicRefresh || s.knownDeviceState[d.HWAddr] != stateSig {
-				s.knownDeviceState[d.HWAddr] = stateSig
+			if needsPeriodicRefresh || s.knownDeviceState[mac] != stateSig {
+				pendingState[mac] = stateSig
 				devicesToUpsert = append(devicesToUpsert, PersistedDevice{
-					HWAddr:    d.HWAddr,
+					HWAddr:    mac,
 					IPAddr:    d.IPAddr,
 					Device:    d.Device,
 					FirstSeen: now,
@@ -665,19 +608,26 @@ func (s *Sampler) SampleOnce() {
 		}
 	}
 
-	if len(devicesToUpsert) > 0 {
+	if s.db != nil && len(devicesToUpsert) > 0 {
 		if err := s.db.UpsertDevices(devicesToUpsert); err != nil {
 			log.Printf("error upserting devices to tsdb: %v", err)
 		} else {
+			for mac, sig := range pendingState {
+				s.knownDeviceState[mac] = sig
+			}
+			for mac := range s.knownDeviceState {
+				if !activeMACs[mac] {
+					delete(s.knownDeviceState, mac)
+				}
+			}
 			s.lastDeviceUpsert = now
 		}
 	}
 
 	samples = append(samples,
-		Sample{Metric: "connected_devices_count", Labels: map[string]string{}, Timestamp: now, Value: float64(validDevices)},
+		Sample{Metric: MetricConnectedDevicesCount, Labels: map[string]string{}, Timestamp: now, Value: float64(validDevices)},
 	)
 
-	// Update LiveRates cache
 	s.mu.Lock()
 	s.liveRates = LiveRates{
 		DownloadBytesPerSec:      dlBytesRate,
@@ -686,6 +636,8 @@ func (s *Sampler) SampleOnce() {
 		UploadPacketsPerSec:      ulPktsRate,
 		TotalDownloadBytes:       curIngressBytes,
 		TotalUploadBytes:         curEgressBytes,
+		TotalDownloadPackets:     curIngressPackets,
+		TotalUploadPackets:       curEgressPackets,
 		InternetIsUp:             health.IsUp,
 		InternetStatus:           health.Status,
 		InternetLatencySeconds:   health.LatencySeconds,
@@ -712,26 +664,34 @@ func (s *Sampler) SampleOnce() {
 	}
 	s.mu.Unlock()
 
-	// Write batch to SQLite TSDB
-	if err := s.db.InsertSamples(samples); err != nil {
-		log.Printf("error inserting metric samples to tsdb: %v", err)
+	if s.db != nil && len(samples) > 0 {
+		if err := s.db.InsertSamples(samples); err != nil {
+			log.Printf("error inserting metric samples to tsdb: %v", err)
+		}
 	}
 }
 
 func (s *Sampler) Start(ctx context.Context) {
-	ticker := time.NewTicker(s.interval)
-	// Sample immediately on start
-	go s.SampleOnce()
-
+	s.wg.Add(1)
 	go func() {
+		defer s.wg.Done()
+		s.SampleOnce()
+
+		ticker := time.NewTicker(s.interval)
+		defer ticker.Stop()
+
 		for {
 			select {
 			case <-ticker.C:
 				s.SampleOnce()
 			case <-ctx.Done():
-				ticker.Stop()
 				return
 			}
 		}
 	}()
+}
+
+// Wait blocks until the background sampler goroutine has exited.
+func (s *Sampler) Wait() {
+	s.wg.Wait()
 }

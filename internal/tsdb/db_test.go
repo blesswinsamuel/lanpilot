@@ -286,3 +286,87 @@ func TestDB_DDNSHistory(t *testing.T) {
 	}
 }
 
+func TestDB_MemoryPoolFKsAndRetention(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	// Foreign keys must be enforced.
+	var fk int
+	if err := db.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
+		t.Fatalf("expected foreign_keys=1, got %d (err=%v)", fk, err)
+	}
+
+	// Control characters in labels must remain valid JSON.
+	now := time.Now()
+	if err := db.InsertSamples([]Sample{{
+		Metric:    MetricDeviceTrafficBytesRate,
+		Labels:    map[string]string{"ip": "10.0.0.1", "note": "a\nb\tc"},
+		Timestamp: now.Add(-10 * 24 * time.Hour),
+		Value:     42,
+	}}); err != nil {
+		t.Fatalf("InsertSamples failed: %v", err)
+	}
+	// Duplicate (series_id, timestamp) must upsert cleanly instead of failing or double-counting.
+	if err := db.InsertSamples([]Sample{{
+		Metric:    MetricDeviceTrafficBytesRate,
+		Labels:    map[string]string{"ip": "10.0.0.1", "note": "a\nb\tc"},
+		Timestamp: now.Add(-10 * 24 * time.Hour),
+		Value:     100,
+	}}); err != nil {
+		t.Fatalf("InsertSamples duplicate failed: %v", err)
+	}
+
+	// Retention purges expired samples AND orphan series + cache entries.
+	deleted, err := db.PurgeOlderThan(7 * 24 * time.Hour)
+	if err != nil {
+		t.Fatalf("PurgeOlderThan failed: %v", err)
+	}
+	if deleted != 1 {
+		t.Fatalf("expected 1 deleted sample, got %d", deleted)
+	}
+	var seriesCount int
+	if err := db.db.QueryRow("SELECT COUNT(*) FROM series").Scan(&seriesCount); err != nil || seriesCount != 0 {
+		t.Fatalf("expected 0 orphan series after purge, got %d (err=%v)", seriesCount, err)
+	}
+
+	// Concurrent reads/writes on :memory: must not hit "no such table" or race.
+	errCh := make(chan error, 8)
+	for i := range 4 {
+		go func(idx int) {
+			for j := range 10 {
+				if err := db.InsertSamples([]Sample{{
+					Metric:    MetricTrafficBytesRate,
+					Labels:    map[string]string{"direction": "ingress"},
+					Timestamp: now.Add(time.Duration(idx*100+j) * time.Second),
+					Value:     float64(j + 1),
+				}}); err != nil {
+					errCh <- err
+					return
+				}
+			}
+			errCh <- nil
+		}(i)
+		go func() {
+			for range 10 {
+				if _, err := db.GetOverviewUsageByPeriod(now.Unix()-60, now.Unix()+600); err != nil {
+					errCh <- err
+					return
+				}
+				if _, err := db.GetDeviceUsageByPeriod(now.Unix()-60, now.Unix()+600); err != nil {
+					errCh <- err
+					return
+				}
+			}
+			errCh <- nil
+		}()
+	}
+	for range 8 {
+		if err := <-errCh; err != nil {
+			t.Fatalf("concurrent op failed: %v", err)
+		}
+	}
+}
+
