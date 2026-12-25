@@ -4,6 +4,9 @@ import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/com
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { PageHeader } from '@/components/PageHeader'
+import { StatusBadge } from '@/components/StatusBadge'
 import { rpcClient } from '@/lib/client'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
 import type { GetTailscaleStatusResponse } from '@/gen/lanpilot/v1/lanpilot_pb'
@@ -30,106 +33,155 @@ export function TailscalePage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight flex items-center gap-2">
-            <Waypoints className="w-6 h-6" /> Tailscale
-          </h1>
-          <p className="text-sm text-muted-foreground">Read-only tailnet node and peer status from this router</p>
-        </div>
-        <Button variant="outline" size="sm" onClick={load} disabled={loading} className="gap-1.5">
-          <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-          Refresh
-        </Button>
-      </div>
+      <PageHeader
+        title="Tailscale"
+        description="Read-only tailnet node and peer status from this router"
+        actions={
+          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+            Refresh
+          </Button>
+        }
+      />
 
       {!status?.available ? (
-        <Card className="p-8 text-center text-sm text-muted-foreground">
-          {loading ? 'Querying Tailscale…' : `Tailscale unavailable: ${status?.errorMessage || 'not running'}`}
+        <Card>
+          <Empty className="py-12">
+            <EmptyHeader>
+              <EmptyMedia variant="icon">
+                <Waypoints />
+              </EmptyMedia>
+              <EmptyTitle>{loading ? 'Querying Tailscale…' : 'Tailscale unavailable'}</EmptyTitle>
+              <EmptyDescription>
+                {loading
+                  ? 'Reading local tailscaled status.'
+                  : status?.errorMessage || 'tailscaled is not running on this router.'}
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Card>
       ) : (
         <>
           {status.self && (
             <Card>
-              <CardHeader className="pb-2">
-                <div className="flex items-center justify-between">
-                  <CardTitle className="text-base">{status.self.hostName}</CardTitle>
-                  <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600">
-                    {status.backendState || 'Running'}
-                  </Badge>
+              <CardHeader className="flex flex-row items-start justify-between gap-2">
+                <div className="min-w-0">
+                  <CardTitle className="truncate text-base">{status.self.hostName}</CardTitle>
+                  <CardDescription className="truncate font-mono text-xs">
+                    {status.self.dnsName}
+                  </CardDescription>
                 </div>
-                <CardDescription className="font-mono text-xs">{status.self.dnsName}</CardDescription>
+                <StatusBadge tone="ok" label={status.backendState || 'Running'} pulse />
               </CardHeader>
-              <CardContent className="flex flex-wrap gap-2 text-xs font-mono">
+              <CardContent className="flex flex-wrap gap-1.5 font-mono text-xs">
                 {status.self.tailscaleIps.map((ip) => (
-                  <Badge key={ip} variant="secondary">
+                  <Badge key={ip} variant="secondary" className="font-mono text-[11px]">
                     {ip}
                   </Badge>
                 ))}
-                {status.self.os && <Badge variant="outline">{status.self.os}</Badge>}
+                {status.self.os && (
+                  <Badge variant="outline" className="font-mono text-[11px]">
+                    {status.self.os}
+                  </Badge>
+                )}
               </CardContent>
             </Card>
           )}
 
           <Card>
-            <CardHeader className="pb-2">
-              <CardTitle className="text-sm">Peers ({status.peers.length})</CardTitle>
+            <CardHeader>
+              <CardTitle className="text-base">Peers ({status.peers.length})</CardTitle>
             </CardHeader>
             <CardContent className="p-0">
-              <div className="overflow-x-auto">
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Node</TableHead>
-                      <TableHead>Tailscale IP</TableHead>
-                      <TableHead>OS</TableHead>
-                      <TableHead>Status</TableHead>
-                      <TableHead>Relay / Path</TableHead>
-                      <TableHead className="text-right">Rx / Tx</TableHead>
-                      <TableHead className="text-right">Last Seen</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
+              {status.peers.length === 0 ? (
+                <p className="py-8 text-center text-sm text-muted-foreground">No tailnet peers reported.</p>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Node</TableHead>
+                          <TableHead>Tailscale IP</TableHead>
+                          <TableHead>OS</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead>Path</TableHead>
+                          <TableHead className="text-right">Rx / Tx</TableHead>
+                          <TableHead className="pr-4 text-right">Last Seen</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {status.peers.map((p) => (
+                          <TableRow key={p.dnsName || p.hostName}>
+                            <TableCell className="pl-4">
+                              <div className="flex items-center gap-1.5 text-sm font-medium">
+                                <span>{p.hostName}</span>
+                                {p.exitNode && (
+                                  <Badge variant="outline" className="font-mono text-[10px]">
+                                    exit
+                                  </Badge>
+                                )}
+                              </div>
+                              <div className="font-mono text-[11px] text-muted-foreground">{p.dnsName}</div>
+                            </TableCell>
+                            <TableCell className="font-mono text-xs">{p.tailscaleIps[0] || '--'}</TableCell>
+                            <TableCell className="text-xs">{p.os || '--'}</TableCell>
+                            <TableCell>
+                              <StatusBadge
+                                tone={p.online ? 'ok' : 'muted'}
+                                label={p.online ? 'Online' : 'Offline'}
+                                className="text-[11px]"
+                              />
+                            </TableCell>
+                            <TableCell className="font-mono text-xs text-muted-foreground">
+                              {p.curAddr || (p.relay ? `DERP:${p.relay}` : '--')}
+                            </TableCell>
+                            <TableCell className="text-right font-mono text-xs">
+                              {formatBytes(p.rxBytes)} / {formatBytes(p.txBytes)}
+                            </TableCell>
+                            <TableCell className="pr-4 text-right font-mono text-xs text-muted-foreground">
+                              {p.online ? 'now' : formatRelativeTime(p.lastSeenUnix)}
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  <div className="divide-y md:hidden">
                     {status.peers.map((p) => (
-                      <TableRow key={p.dnsName || p.hostName}>
-                        <TableCell>
-                          <div className="font-medium text-sm flex items-center gap-1.5">
-                            <span>{p.hostName}</span>
-                            {p.exitNode && (
-                              <Badge variant="outline" className="text-[10px] py-0 px-1">
-                                exit
-                              </Badge>
-                            )}
+                      <div key={p.dnsName || p.hostName} className="space-y-1.5 px-3.5 py-3">
+                        <div className="flex items-start justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="flex items-center gap-1.5 text-sm font-medium">
+                              <span className="truncate">{p.hostName}</span>
+                              {p.exitNode && (
+                                <Badge variant="outline" className="font-mono text-[10px]">
+                                  exit
+                                </Badge>
+                              )}
+                            </div>
+                            <div className="truncate font-mono text-[11px] text-muted-foreground">
+                              {p.tailscaleIps[0] || '--'} · {p.os || '--'}
+                            </div>
                           </div>
-                          <div className="text-[11px] font-mono text-muted-foreground">{p.dnsName}</div>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">{p.tailscaleIps[0] || '--'}</TableCell>
-                        <TableCell className="text-xs">{p.os || '--'}</TableCell>
-                        <TableCell>
-                          {p.online ? (
-                            <Badge variant="outline" className="text-[11px] border-emerald-500/30 text-emerald-600">
-                              Online
-                            </Badge>
-                          ) : (
-                            <Badge variant="secondary" className="text-[11px]">
-                              Offline
-                            </Badge>
-                          )}
-                        </TableCell>
-                        <TableCell className="font-mono text-xs text-muted-foreground">
-                          {p.curAddr || (p.relay ? `DERP:${p.relay}` : '--')}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatBytes(p.rxBytes)} / {formatBytes(p.txBytes)}
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs text-muted-foreground">
-                          {p.online ? 'now' : formatRelativeTime(p.lastSeenUnix)}
-                        </TableCell>
-                      </TableRow>
+                          <StatusBadge
+                            tone={p.online ? 'ok' : 'muted'}
+                            label={p.online ? 'Online' : 'Offline'}
+                            className="text-[10px]"
+                          />
+                        </div>
+                        <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                          <span className="truncate">{p.curAddr || (p.relay ? `DERP:${p.relay}` : '--')}</span>
+                          <span className="shrink-0">
+                            {formatBytes(p.rxBytes)} / {formatBytes(p.txBytes)}
+                          </span>
+                        </div>
+                      </div>
                     ))}
-                  </TableBody>
-                </Table>
-              </div>
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </>

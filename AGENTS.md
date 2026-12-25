@@ -41,11 +41,8 @@ task web-build                      # builds web frontend and syncs to internal/
 
 ## Frontend & shadcn/ui Guidelines
 
-- **Always use shadcn CLI tooling**: All UI component primitives in `web/src/components/ui/` **must** be generated using the official shadcn tooling (`bunx --bun shadcn@latest add <component>`). **Never manually write or hand-craft shadcn component primitives.**
-- **Preset `bJMVaeaO`**: The project uses shadcn preset `bJMVaeaO` (`radix-nova` style, `stone` base palette, Tailwind CSS v4 with OKLCH variables). To apply or re-apply this preset, run:
-  ```bash
-  cd web && bunx --bun shadcn@latest apply --preset bJMVaeaO -y
-  ```
+- **Always use shadcn CLI tooling**: All UI component primitives in `web/src/components/ui/` **must** be generated using the official shadcn tooling (`bunx --bun shadcn@latest add <component>`). **Never hand-edit or manually write files inside `web/src/components/ui/`.**
+- **Theme & Configuration**: The project uses the `radix-nova` style with a `zinc` base palette, `lucide` icons, Tailwind CSS v4 with OKLCH variables, and bundled offline fonts (`Inter Variable` + `JetBrains Mono Variable`). Theme tokens live in `web/src/index.css` (single `:root` and `.dark` definition; `--radius: 0.5rem`; precision steel-blue primary accent + semantic status tokens `--status-ok`, `--status-warn`, `--status-err`). Do not load external Google Fonts since the router dashboard must remain crisp when WAN is offline.
 - **Adding components**: To add a new UI primitive, navigate to `web/` and run:
   ```bash
   bunx --bun shadcn@latest add <component-name>
@@ -56,7 +53,7 @@ task web-build                      # builds web frontend and syncs to internal/
   ```
 - **Configuration**: Configuration lives in `web/components.json`. It specifies the Vite template, Tailwind CSS v4 configuration, path aliases (`@/components/ui`, `@/lib/utils`), and Lucide icons.
 - **Custom Utilities vs shadcn `utils.ts`**: shadcn CLI overwrites `web/src/lib/utils.ts` during initialization and preset application (keeping only `export { cn } from "cn"`). Therefore, domain utilities and formatters must live in `web/src/lib/format.ts` (or other files), not in `utils.ts`.
-- **Custom Styling**: Do not modify generated component primitives in `web/src/components/ui/` with custom non-standard variants unless strictly necessary. Instead, use standard variants and compose styling via `className` and `cn(...)` in application components.
+- **Custom Styling**: Do not modify generated component primitives in `web/src/components/ui/`. Instead, use standard variants and compose styling via `className` and `cn(...)` in application components. Prefer shadcn `Dialog` / `AlertDialog` / `Sheet` / `Sidebar` / `Command` / `ToggleGroup` / `Sonner` over hand-rolled overlays, `window.confirm`, or custom toggles.
 - **Package Manager**: Use `bun` for frontend package management and script execution in `web/`.
 
 ## Repo Structure

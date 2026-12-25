@@ -1,17 +1,19 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import { Search, RefreshCw, Plus } from 'lucide-react'
+import { create } from '@bufbuild/protobuf'
+import { FileText, Plus, RefreshCw, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { PageHeader } from '@/components/PageHeader'
+import { StatusBadge } from '@/components/StatusBadge'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { useRootOutletContext } from '@/components/RootLayout'
 import { rpcClient } from '@/lib/client'
 import { formatRelativeTime } from '@/lib/format'
-import type { DhcpLeaseEntry, Device } from '@/gen/lanpilot/v1/lanpilot_pb'
-import { create } from '@bufbuild/protobuf'
-import { DeviceSchema } from '@/gen/lanpilot/v1/lanpilot_pb'
+import { DeviceSchema, type DhcpLeaseEntry, type Device } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function DhcpLeasesPage() {
   const { fetchAllData } = useRootOutletContext()
@@ -43,7 +45,10 @@ export function DhcpLeasesPage() {
       .filter((l) => (!onlyDynamic || !l.isConfigured))
       .filter((l) => {
         if (!q) return true
-        return [l.ipAddr, l.macAddr, l.hostname, l.configName, l.vendor, l.vlan].join(' ').toLowerCase().includes(q)
+        return [l.ipAddr, l.macAddr, l.hostname, l.configName, l.vendor, l.vlan]
+          .join(' ')
+          .toLowerCase()
+          .includes(q)
       })
       .sort((a, b) => {
         if (a.isConfigured !== b.isConfigured) return a.isConfigured ? 1 : -1
@@ -67,101 +72,141 @@ export function DhcpLeasesPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">DHCP Leases</h1>
-          <p className="text-sm text-muted-foreground">
-            {leases.length} active dnsmasq leases • {dynamicCount} dynamic / unconfigured
-          </p>
-        </div>
-        <div className="flex items-center gap-2">
-          <Button
-            variant={onlyDynamic ? 'default' : 'outline'}
-            size="sm"
-            onClick={() => setOnlyDynamic((v) => !v)}
-          >
-            Dynamic only ({dynamicCount})
-          </Button>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading} className="gap-1.5">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="DHCP Leases"
+        description={`${leases.length} active dnsmasq leases · ${dynamicCount} dynamic`}
+        actions={
+          <>
+            <Button
+              variant={onlyDynamic ? 'default' : 'outline'}
+              size="sm"
+              onClick={() => setOnlyDynamic((v) => !v)}
+            >
+              Dynamic only ({dynamicCount})
+            </Button>
+            <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+              <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
-      <div className="relative max-w-sm">
-        <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
+      <div className="relative max-w-md">
+        <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
         <Input
           value={search}
           onChange={(e) => setSearch(e.target.value)}
           placeholder="Search IP, MAC, hostname, vendor…"
-          className="pl-8 h-8 text-xs"
+          className="h-8 pl-8 text-xs"
         />
       </div>
 
       <Card>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>IP Address</TableHead>
-                  <TableHead>MAC / Vendor</TableHead>
-                  <TableHead>Hostname</TableHead>
-                  <TableHead>Type</TableHead>
-                  <TableHead>Expires</TableHead>
-                  <TableHead className="text-right">Action</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+          {filtered.length === 0 ? (
+            <Empty className="py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <FileText />
+                </EmptyMedia>
+                <EmptyTitle>{loading ? 'Loading leases…' : 'No DHCP leases found'}</EmptyTitle>
+                <EmptyDescription>Active dnsmasq assignments appear here.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">IP Address</TableHead>
+                      <TableHead>MAC / Vendor</TableHead>
+                      <TableHead>Hostname</TableHead>
+                      <TableHead>Type</TableHead>
+                      <TableHead>Expires</TableHead>
+                      <TableHead className="pr-4 text-right">Action</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((l) => (
+                      <TableRow key={`${l.macAddr}-${l.ipAddr}`}>
+                        <TableCell className="pl-4 font-mono text-xs">{l.ipAddr}</TableCell>
+                        <TableCell>
+                          <div className="font-mono text-xs">{l.macAddr}</div>
+                          {l.vendor && <div className="text-[11px] text-muted-foreground">{l.vendor}</div>}
+                        </TableCell>
+                        <TableCell className="text-sm">
+                          <span className="inline-flex items-center gap-2">
+                            <span>{l.configName || l.hostname || '—'}</span>
+                            {l.vlan && (
+                              <Badge variant="secondary" className="font-mono text-[10px]">
+                                {l.vlan}
+                              </Badge>
+                            )}
+                          </span>
+                        </TableCell>
+                        <TableCell>
+                          {l.isConfigured ? (
+                            <StatusBadge tone="ok" label="Static" className="text-[11px]" />
+                          ) : (
+                            <StatusBadge tone="warn" label="Dynamic" className="text-[11px]" />
+                          )}
+                        </TableCell>
+                        <TableCell className="font-mono text-xs text-muted-foreground">
+                          {l.expireUnix > 0n ? formatRelativeTime(l.expireUnix) : 'Never'}
+                        </TableCell>
+                        <TableCell className="pr-4 text-right">
+                          {!l.isConfigured && (
+                            <Button variant="outline" size="xs" onClick={() => handlePromote(l)}>
+                              <Plus className="size-3" /> Reserve
+                            </Button>
+                          )}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="divide-y md:hidden">
                 {filtered.map((l) => (
-                  <TableRow key={`${l.macAddr}-${l.ipAddr}`}>
-                    <TableCell className="font-mono text-xs">{l.ipAddr}</TableCell>
-                    <TableCell>
-                      <div className="font-mono text-xs">{l.macAddr}</div>
-                      {l.vendor && <div className="text-[11px] text-muted-foreground">{l.vendor}</div>}
-                    </TableCell>
-                    <TableCell className="text-sm">
-                      {l.configName || l.hostname || <span className="text-muted-foreground">—</span>}
-                      {l.vlan && (
-                        <Badge variant="secondary" className="ml-2 text-[10px] py-0 px-1.5 font-mono">
-                          {l.vlan}
-                        </Badge>
-                      )}
-                    </TableCell>
-                    <TableCell>
+                  <div key={`${l.macAddr}-${l.ipAddr}`} className="space-y-2 px-3.5 py-3">
+                    <div className="flex items-start justify-between gap-2">
+                      <div className="min-w-0">
+                        <div className="truncate text-sm font-medium">
+                          {l.configName || l.hostname || l.ipAddr}
+                        </div>
+                        <div className="truncate font-mono text-[11px] text-muted-foreground">
+                          {l.ipAddr} · {l.macAddr}
+                        </div>
+                      </div>
                       {l.isConfigured ? (
-                        <Badge variant="outline" className="text-[11px] border-emerald-500/30 text-emerald-600">
-                          Static
-                        </Badge>
+                        <StatusBadge tone="ok" label="Static" className="text-[10px]" />
                       ) : (
-                        <Badge variant="outline" className="text-[11px] border-amber-500/40 text-amber-600">
-                          Dynamic
-                        </Badge>
+                        <StatusBadge tone="warn" label="Dynamic" className="text-[10px]" />
                       )}
-                    </TableCell>
-                    <TableCell className="font-mono text-xs text-muted-foreground">
-                      {l.expireUnix > 0n ? formatRelativeTime(l.expireUnix) : 'Never'}
-                    </TableCell>
-                    <TableCell className="text-right">
+                    </div>
+                    <div className="flex items-center justify-between gap-2">
+                      <div className="flex items-center gap-1.5 font-mono text-[10px] text-muted-foreground">
+                        {l.vlan && (
+                          <Badge variant="secondary" className="font-mono text-[10px]">
+                            {l.vlan}
+                          </Badge>
+                        )}
+                        <span>{l.expireUnix > 0n ? `Exp ${formatRelativeTime(l.expireUnix)}` : 'Never'}</span>
+                      </div>
                       {!l.isConfigured && (
-                        <Button variant="outline" size="xs" onClick={() => handlePromote(l)} className="gap-1">
-                          <Plus className="w-3 h-3" /> Make Static
+                        <Button variant="outline" size="xs" onClick={() => handlePromote(l)}>
+                          <Plus className="size-3" /> Reserve
                         </Button>
                       )}
-                    </TableCell>
-                  </TableRow>
+                    </div>
+                  </div>
                 ))}
-                {filtered.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-10">
-                      {loading ? 'Loading leases…' : 'No DHCP leases found.'}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
+              </div>
+            </>
+          )}
         </CardContent>
       </Card>
 

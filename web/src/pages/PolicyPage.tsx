@@ -1,15 +1,38 @@
 import { useEffect, useState, useCallback } from 'react'
-import { Plus, Trash2, RefreshCw, Shield, Clock, Pause, CheckCircle2, AlertTriangle } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  AlertTriangle,
+  CheckCircle2,
+  Clock,
+  Pause,
+  Plus,
+  RefreshCw,
+  Shield,
+  Trash2,
+} from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
-import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription, DialogFooter } from '@/components/ui/dialog'
+import {
+  Dialog,
+  DialogContent,
+  DialogHeader,
+  DialogTitle,
+  DialogDescription,
+  DialogFooter,
+} from '@/components/ui/dialog'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { PageHeader } from '@/components/PageHeader'
+import { StatusBadge } from '@/components/StatusBadge'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { useRootOutletContext } from '@/components/RootLayout'
 import { rpcClient } from '@/lib/client'
 import { DAY_LABELS, formatDaysShort, formatRelativeTime } from '@/lib/format'
@@ -45,7 +68,11 @@ export function PolicyPage() {
   const [scAction, setScAction] = useState('add')
   const [scStart, setScStart] = useState('21:00')
   const [scEnd, setScEnd] = useState('07:00')
-  const [scDays, setScDays] = useState<number[]>([0, 1, 2, 3, 4, 5, 6])
+  const [scDays, setScDays] = useState<string[]>(['0', '1', '2', '3', '4', '5', '6'])
+
+  const [deleteTarget, setDeleteTarget] = useState<
+    { kind: 'override'; id: bigint; label: string } | { kind: 'schedule'; id: bigint; label: string } | null
+  >(null)
 
   const load = useCallback(async () => {
     try {
@@ -72,8 +99,12 @@ export function PolicyPage() {
     try {
       const res = await rpcClient.reloadConfig({})
       if (res.reloadStatus) setReloadStatus(res.reloadStatus)
+      if (res.success) toast.success('dnsmasq and nftables validated & reloaded')
+      else toast.error(res.errorMessage || 'Reload reported errors')
       await load()
       await fetchAllData()
+    } catch (err: any) {
+      toast.error(err?.message || 'Reload failed')
     } finally {
       setReloading(false)
     }
@@ -82,58 +113,86 @@ export function PolicyPage() {
   const handleCreateOverride = async () => {
     const trimmed = ovTarget.trim()
     if (!trimmed) return
-    const isMac = trimmed.includes(':')
-    await rpcClient.createOverride({
-      mac: isMac ? trimmed : '',
-      ip: isMac ? '' : trimmed,
-      tag: ovTag.trim(),
-      action: ovAction,
-      durationSeconds: BigInt(Number(ovDuration) || 0),
-      reason: ovReason.trim(),
-    })
-    setOvOpen(false)
-    setOvTarget('')
-    setOvReason('')
-    await load()
-    await fetchAllData()
+    try {
+      const isMac = trimmed.includes(':')
+      await rpcClient.createOverride({
+        mac: isMac ? trimmed : '',
+        ip: isMac ? '' : trimmed,
+        tag: ovTag.trim(),
+        action: ovAction,
+        durationSeconds: BigInt(Number(ovDuration) || 0),
+        reason: ovReason.trim(),
+      })
+      toast.success(`Override applied (${ovAction} ${ovTag})`)
+      setOvOpen(false)
+      setOvTarget('')
+      setOvReason('')
+      await load()
+      await fetchAllData()
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to apply override')
+    }
   }
 
   const handleUpsertSchedule = async () => {
     if (!scName.trim() || !scTargetValue.trim()) return
-    await rpcClient.upsertSchedule({
-      schedule: {
-        $typeName: 'lanpilot.v1.TagSchedule',
-        id: 0n,
-        name: scName.trim(),
-        targetType: scTargetType,
-        targetValue: scTargetValue.trim(),
-        tag: scTag.trim(),
-        action: scAction,
-        daysOfWeek: scDays,
-        startTime: scStart,
-        endTime: scEnd,
-        enabled: true,
-        activeNow: false,
-        createdAtUnix: 0n,
-      },
-    })
-    setScOpen(false)
-    setScName('')
-    setScTargetValue('')
-    await load()
-    await fetchAllData()
+    try {
+      await rpcClient.upsertSchedule({
+        schedule: {
+          $typeName: 'lanpilot.v1.TagSchedule',
+          id: 0n,
+          name: scName.trim(),
+          targetType: scTargetType,
+          targetValue: scTargetValue.trim(),
+          tag: scTag.trim(),
+          action: scAction,
+          daysOfWeek: scDays.map(Number).sort((a, b) => a - b),
+          startTime: scStart,
+          endTime: scEnd,
+          enabled: true,
+          activeNow: false,
+          createdAtUnix: 0n,
+        },
+      })
+      toast.success(`Schedule "${scName.trim()}" saved`)
+      setScOpen(false)
+      setScName('')
+      setScTargetValue('')
+      await load()
+      await fetchAllData()
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to save schedule')
+    }
   }
 
   const toggleSchedule = async (sc: TagSchedule, enabled: boolean) => {
-    await rpcClient.upsertSchedule({
-      schedule: { ...sc, enabled },
-    })
-    await load()
-    await fetchAllData()
+    try {
+      await rpcClient.upsertSchedule({
+        schedule: { ...sc, enabled },
+      })
+      await load()
+      await fetchAllData()
+    } catch (err: any) {
+      toast.error(err?.message || 'Failed to update schedule')
+    }
   }
 
-  const toggleDay = (day: number) => {
-    setScDays((prev) => (prev.includes(day) ? prev.filter((d) => d !== day) : [...prev, day].sort()))
+  const confirmDelete = async () => {
+    if (!deleteTarget) return
+    try {
+      if (deleteTarget.kind === 'override') {
+        await rpcClient.deleteOverride({ id: deleteTarget.id })
+        toast.success('Override removed')
+      } else {
+        await rpcClient.deleteSchedule({ id: deleteTarget.id })
+        toast.success('Schedule deleted')
+      }
+      setDeleteTarget(null)
+      await load()
+      await fetchAllData()
+    } catch (err: any) {
+      toast.error(err?.message || 'Delete failed')
+    }
   }
 
   const hasReloadErr = Boolean(
@@ -142,135 +201,193 @@ export function PolicyPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Access &amp; Policy</h1>
-          <p className="text-sm text-muted-foreground">
-            Runtime overrides, recurring schedules (stored in SQLite), and declarative nftables sets from <code className="font-mono text-xs">devices.yaml</code>
-          </p>
-        </div>
-        <Button variant="outline" size="sm" onClick={handleReload} disabled={reloading} className="gap-1.5 w-fit">
-          <RefreshCw className={`w-3.5 h-3.5 ${reloading ? 'animate-spin' : ''}`} />
-          Validate &amp; Reload
-        </Button>
-      </div>
+      <PageHeader
+        title="Access & Policy"
+        description={
+          <>
+            Runtime overrides, schedules (SQLite), and nftables sets from{' '}
+            <code className="font-mono text-xs">devices.yaml</code>
+          </>
+        }
+        actions={
+          <Button variant="outline" size="sm" onClick={handleReload} disabled={reloading}>
+            <RefreshCw className={reloading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+            Validate &amp; Reload
+          </Button>
+        }
+      />
 
-      {/* Reload Status Summary */}
       {reloadStatus && (
-        <Card className={hasReloadErr ? 'border-amber-500/40 bg-amber-500/5' : ''}>
-          <CardContent className="p-3.5 flex flex-wrap items-center justify-between gap-3 text-xs">
-            <div className="flex items-center gap-4 flex-wrap">
-              <span className="flex items-center gap-1.5">
-                {reloadStatus.dnsmasqOk ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-destructive" />
-                )}
-                <span>dnsmasq: {reloadStatus.dnsmasqOk ? 'OK' : 'Error'}</span>
+        <Alert className={hasReloadErr ? 'border-[var(--status-warn)]/40 bg-[var(--status-warn)]/5' : ''}>
+          {hasReloadErr ? (
+            <AlertTriangle className="size-4 text-[var(--status-warn)]" />
+          ) : (
+            <CheckCircle2 className="size-4 text-[var(--status-ok)]" />
+          )}
+          <AlertDescription className="space-y-1.5 text-xs">
+            <div className="flex flex-wrap items-center gap-x-5 gap-y-1">
+              <span className="font-medium text-foreground">
+                dnsmasq: {reloadStatus.dnsmasqOk ? 'OK' : 'Error'}
               </span>
-              <span className="flex items-center gap-1.5">
-                {reloadStatus.nftablesOk ? (
-                  <CheckCircle2 className="w-4 h-4 text-emerald-500" />
-                ) : (
-                  <AlertTriangle className="w-4 h-4 text-destructive" />
-                )}
-                <span>nftables: {reloadStatus.nftablesOk ? 'OK' : 'Error'}</span>
+              <span className="font-medium text-foreground">
+                nftables: {reloadStatus.nftablesOk ? 'OK' : 'Error'}
               </span>
               {reloadStatus.lastReloadUnix > 0n && (
-                <span className="text-muted-foreground font-mono">
-                  Last reload: {formatRelativeTime(reloadStatus.lastReloadUnix)}
+                <span className="font-mono text-muted-foreground">
+                  Last reload {formatRelativeTime(reloadStatus.lastReloadUnix)}
                 </span>
               )}
             </div>
-            {(reloadStatus.dnsmasqError || reloadStatus.nftablesError || reloadStatus.configError) && (
-              <div className="w-full text-destructive font-mono text-[11px] space-y-0.5">
+            {(reloadStatus.configError || reloadStatus.dnsmasqError || reloadStatus.nftablesError) && (
+              <div className="space-y-0.5 font-mono text-[11px] text-destructive">
                 {reloadStatus.configError && <div>config: {reloadStatus.configError}</div>}
                 {reloadStatus.dnsmasqError && <div>dnsmasq: {reloadStatus.dnsmasqError}</div>}
                 {reloadStatus.nftablesError && <div>nftables: {reloadStatus.nftablesError}</div>}
               </div>
             )}
-          </CardContent>
-        </Card>
+          </AlertDescription>
+        </Alert>
       )}
 
       <Tabs defaultValue="overrides">
         <TabsList>
-          <TabsTrigger value="overrides" className="gap-1.5">
-            <Pause className="w-3.5 h-3.5" /> Overrides ({overrides.length})
+          <TabsTrigger value="overrides">
+            <Pause className="size-3.5" /> Overrides ({overrides.length})
           </TabsTrigger>
-          <TabsTrigger value="schedules" className="gap-1.5">
-            <Clock className="w-3.5 h-3.5" /> Schedules ({schedules.length})
+          <TabsTrigger value="schedules">
+            <Clock className="size-3.5" /> Schedules ({schedules.length})
           </TabsTrigger>
-          <TabsTrigger value="sets" className="gap-1.5">
-            <Shield className="w-3.5 h-3.5" /> nftables Sets ({sets.length})
+          <TabsTrigger value="sets">
+            <Shield className="size-3.5" /> Sets ({sets.length})
           </TabsTrigger>
         </TabsList>
 
         {/* Overrides */}
         <TabsContent value="overrides" className="mt-4 space-y-3">
           <div className="flex justify-end">
-            <Button size="sm" onClick={() => setOvOpen(true)} className="gap-1.5">
-              <Plus className="w-4 h-4" /> Add Override
+            <Button size="sm" onClick={() => setOvOpen(true)}>
+              <Plus className="size-4" /> Add Override
             </Button>
           </div>
           <Card>
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Target (MAC / IP)</TableHead>
-                    <TableHead>Effect</TableHead>
-                    <TableHead>Reason</TableHead>
-                    <TableHead>Expires</TableHead>
-                    <TableHead className="text-right">Action</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {overrides.map((ov) => {
-                    const matched = devices.find(
-                      (d) => (ov.mac && d.macAddr.toLowerCase() === ov.mac.toLowerCase()) || (ov.ip && d.ipAddr === ov.ip)
-                    )
-                    return (
-                      <TableRow key={String(ov.id)}>
-                        <TableCell>
-                          <div className="font-medium text-sm">{matched?.hostname || ov.mac || ov.ip}</div>
-                          <div className="text-[11px] font-mono text-muted-foreground">{ov.mac || ov.ip}</div>
-                        </TableCell>
-                        <TableCell>
-                          <Badge variant={ov.tag === 'paused' && ov.action === 'add' ? 'destructive' : 'secondary'} className="font-mono text-xs">
-                            {ov.action} {ov.tag}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{ov.reason || '--'}</TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {ov.expiresAtUnix > 0n ? formatRelativeTime(ov.expiresAtUnix) : 'Until removed'}
-                        </TableCell>
-                        <TableCell className="text-right">
+              {overrides.length === 0 ? (
+                <Empty className="py-10">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Pause />
+                    </EmptyMedia>
+                    <EmptyTitle>No active overrides</EmptyTitle>
+                    <EmptyDescription>
+                      Temporarily pause a device or grant internet access without editing devices.yaml.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Target</TableHead>
+                          <TableHead>Effect</TableHead>
+                          <TableHead>Reason</TableHead>
+                          <TableHead>Expires</TableHead>
+                          <TableHead className="pr-4 text-right">Action</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {overrides.map((ov) => {
+                          const matched = devices.find(
+                            (d) =>
+                              (ov.mac && d.macAddr.toLowerCase() === ov.mac.toLowerCase()) ||
+                              (ov.ip && d.ipAddr === ov.ip)
+                          )
+                          return (
+                            <TableRow key={String(ov.id)}>
+                              <TableCell className="pl-4">
+                                <div className="text-sm font-medium">{matched?.hostname || ov.mac || ov.ip}</div>
+                                <div className="font-mono text-[11px] text-muted-foreground">{ov.mac || ov.ip}</div>
+                              </TableCell>
+                              <TableCell>
+                                {ov.tag === 'paused' && ov.action === 'add' ? (
+                                  <StatusBadge tone="warn" label={`${ov.action} ${ov.tag}`} className="font-mono text-xs" />
+                                ) : (
+                                  <Badge variant="secondary" className="font-mono text-xs">
+                                    {ov.action} {ov.tag}
+                                  </Badge>
+                                )}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">{ov.reason || '—'}</TableCell>
+                              <TableCell className="font-mono text-xs">
+                                {ov.expiresAtUnix > 0n ? formatRelativeTime(ov.expiresAtUnix) : 'Until removed'}
+                              </TableCell>
+                              <TableCell className="pr-4 text-right">
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className="hover:text-destructive"
+                                  onClick={() =>
+                                    setDeleteTarget({
+                                      kind: 'override',
+                                      id: ov.id,
+                                      label: `${ov.action} ${ov.tag} on ${matched?.hostname || ov.mac || ov.ip}`,
+                                    })
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  <div className="divide-y md:hidden">
+                    {overrides.map((ov) => {
+                      const matched = devices.find(
+                        (d) =>
+                          (ov.mac && d.macAddr.toLowerCase() === ov.mac.toLowerCase()) ||
+                          (ov.ip && d.ipAddr === ov.ip)
+                      )
+                      return (
+                        <div key={String(ov.id)} className="flex items-start justify-between gap-2 px-3.5 py-3">
+                          <div className="min-w-0 space-y-1">
+                            <div className="truncate text-sm font-medium">{matched?.hostname || ov.mac || ov.ip}</div>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <StatusBadge
+                                tone={ov.tag === 'paused' && ov.action === 'add' ? 'warn' : 'info'}
+                                label={`${ov.action} ${ov.tag}`}
+                                className="font-mono text-[10px]"
+                              />
+                              <span className="font-mono text-[10px] text-muted-foreground">
+                                {ov.expiresAtUnix > 0n ? `Exp ${formatRelativeTime(ov.expiresAtUnix)}` : 'Indefinite'}
+                              </span>
+                            </div>
+                            {ov.reason && <div className="text-[11px] text-muted-foreground">{ov.reason}</div>}
+                          </div>
                           <Button
                             variant="ghost"
                             size="icon-xs"
-                            className="hover:text-destructive"
-                            onClick={async () => {
-                              await rpcClient.deleteOverride({ id: ov.id })
-                              await load()
-                              await fetchAllData()
-                            }}
+                            className="shrink-0 hover:text-destructive"
+                            onClick={() =>
+                              setDeleteTarget({
+                                kind: 'override',
+                                id: ov.id,
+                                label: `${ov.action} ${ov.tag}`,
+                              })
+                            }
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="size-3.5" />
                           </Button>
-                        </TableCell>
-                      </TableRow>
-                    )
-                  })}
-                  {overrides.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">
-                        No active runtime overrides.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
@@ -278,87 +395,131 @@ export function PolicyPage() {
         {/* Schedules */}
         <TabsContent value="schedules" className="mt-4 space-y-3">
           <div className="flex justify-end">
-            <Button size="sm" onClick={() => setScOpen(true)} className="gap-1.5">
-              <Plus className="w-4 h-4" /> Add Schedule
+            <Button size="sm" onClick={() => setScOpen(true)}>
+              <Plus className="size-4" /> Add Schedule
             </Button>
           </div>
           <Card>
             <CardContent className="p-0">
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Name</TableHead>
-                    <TableHead>Target</TableHead>
-                    <TableHead>Effect</TableHead>
-                    <TableHead>Window</TableHead>
-                    <TableHead>Status</TableHead>
-                    <TableHead className="text-right">Enabled</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {schedules.map((sc) => (
-                    <TableRow key={String(sc.id)}>
-                      <TableCell className="font-medium text-sm">{sc.name}</TableCell>
-                      <TableCell className="font-mono text-xs">
-                        {sc.targetType}:{sc.targetValue}
-                      </TableCell>
-                      <TableCell>
-                        <Badge variant="outline" className="font-mono text-xs">
-                          {sc.action} {sc.tag}
-                        </Badge>
-                      </TableCell>
-                      <TableCell className="text-xs">
-                        <div className="font-mono">
-                          {sc.startTime} – {sc.endTime}
-                        </div>
-                        <div className="text-muted-foreground text-[11px]">{formatDaysShort(sc.daysOfWeek)}</div>
-                      </TableCell>
-                      <TableCell>
-                        {sc.activeNow ? (
-                          <Badge className="text-[10px] bg-emerald-500/15 text-emerald-600 border-emerald-500/30" variant="outline">
-                            Active now
-                          </Badge>
-                        ) : (
-                          <span className="text-xs text-muted-foreground">Idle</span>
-                        )}
-                      </TableCell>
-                      <TableCell className="text-right">
-                        <div className="flex items-center justify-end gap-2">
+              {schedules.length === 0 ? (
+                <Empty className="py-10">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Clock />
+                    </EmptyMedia>
+                    <EmptyTitle>No schedules configured</EmptyTitle>
+                    <EmptyDescription>
+                      Create recurring windows for bedtime pauses or scheduled access.
+                    </EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Name</TableHead>
+                          <TableHead>Target</TableHead>
+                          <TableHead>Effect</TableHead>
+                          <TableHead>Window</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="pr-4 text-right">Enabled</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {schedules.map((sc) => (
+                          <TableRow key={String(sc.id)}>
+                            <TableCell className="pl-4 text-sm font-medium">{sc.name}</TableCell>
+                            <TableCell className="font-mono text-xs">
+                              {sc.targetType}:{sc.targetValue}
+                            </TableCell>
+                            <TableCell>
+                              <Badge variant="outline" className="font-mono text-xs">
+                                {sc.action} {sc.tag}
+                              </Badge>
+                            </TableCell>
+                            <TableCell className="text-xs">
+                              <div className="font-mono">
+                                {sc.startTime} – {sc.endTime}
+                              </div>
+                              <div className="text-[11px] text-muted-foreground">
+                                {formatDaysShort(sc.daysOfWeek)}
+                              </div>
+                            </TableCell>
+                            <TableCell>
+                              {sc.activeNow ? (
+                                <StatusBadge tone="ok" label="Active now" className="text-[11px]" />
+                              ) : (
+                                <span className="text-xs text-muted-foreground">Idle</span>
+                              )}
+                            </TableCell>
+                            <TableCell className="pr-4 text-right">
+                              <div className="flex items-center justify-end gap-2">
+                                <Switch checked={sc.enabled} onCheckedChange={(v) => toggleSchedule(sc, v)} />
+                                <Button
+                                  variant="ghost"
+                                  size="icon-xs"
+                                  className="hover:text-destructive"
+                                  onClick={() =>
+                                    setDeleteTarget({ kind: 'schedule', id: sc.id, label: sc.name })
+                                  }
+                                >
+                                  <Trash2 className="size-3.5" />
+                                </Button>
+                              </div>
+                            </TableCell>
+                          </TableRow>
+                        ))}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  <div className="divide-y md:hidden">
+                    {schedules.map((sc) => (
+                      <div key={String(sc.id)} className="space-y-2 px-3.5 py-3">
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="min-w-0">
+                            <div className="truncate text-sm font-medium">{sc.name}</div>
+                            <div className="font-mono text-[11px] text-muted-foreground">
+                              {sc.targetType}:{sc.targetValue} → {sc.action} {sc.tag}
+                            </div>
+                          </div>
                           <Switch checked={sc.enabled} onCheckedChange={(v) => toggleSchedule(sc, v)} />
+                        </div>
+                        <div className="flex items-center justify-between gap-2">
+                          <div className="flex items-center gap-2 text-[11px] text-muted-foreground">
+                            <span className="font-mono">
+                              {sc.startTime}–{sc.endTime}
+                            </span>
+                            <span>{formatDaysShort(sc.daysOfWeek)}</span>
+                            {sc.activeNow && <StatusBadge tone="ok" label="Active" className="py-0 text-[10px]" />}
+                          </div>
                           <Button
                             variant="ghost"
                             size="icon-xs"
                             className="hover:text-destructive"
-                            onClick={async () => {
-                              await rpcClient.deleteSchedule({ id: sc.id })
-                              await load()
-                              await fetchAllData()
-                            }}
+                            onClick={() =>
+                              setDeleteTarget({ kind: 'schedule', id: sc.id, label: sc.name })
+                            }
                           >
-                            <Trash2 className="w-3.5 h-3.5" />
+                            <Trash2 className="size-3.5" />
                           </Button>
                         </div>
-                      </TableCell>
-                    </TableRow>
-                  ))}
-                  {schedules.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-8">
-                        No recurring schedules configured. Create one for bedtime pauses or maintenance windows.
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
+                      </div>
+                    ))}
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
 
         {/* nftables Sets */}
-        <TabsContent value="sets" className="mt-4 grid grid-cols-1 md:grid-cols-2 gap-4">
+        <TabsContent value="sets" className="mt-4 grid grid-cols-1 gap-4 md:grid-cols-2">
           {sets.map((s) => (
             <Card key={s.name}>
-              <CardHeader className="pb-2.5">
+              <CardHeader>
                 <div className="flex items-center justify-between gap-2">
                   <CardTitle className="font-mono text-sm">@{s.name}</CardTitle>
                   <Badge variant="secondary" className="font-mono text-[10px]">
@@ -369,28 +530,31 @@ export function PolicyPage() {
                   {s.description || `typeof ${s.nftTypeof}`}
                 </CardDescription>
               </CardHeader>
-              <CardContent className="space-y-2.5">
-                <div className="flex flex-wrap gap-1.5 text-[10px]">
-                  <Badge variant="outline" className="font-mono">
+              <CardContent className="space-y-3">
+                <div className="flex flex-wrap gap-1">
+                  <Badge variant="outline" className="font-mono text-[10px]">
                     {s.nftTypeof}
                   </Badge>
                   {s.tags.map((t) => (
-                    <Badge key={t} variant="secondary" className="font-mono">
+                    <Badge key={t} variant="secondary" className="font-mono text-[10px]">
                       tag:{t}
                     </Badge>
                   ))}
                   {s.devices.map((d) => (
-                    <Badge key={d} variant="secondary" className="font-mono">
+                    <Badge key={d} variant="secondary" className="font-mono text-[10px]">
                       dev:{d}
                     </Badge>
                   ))}
                 </div>
-                <div className="border bg-muted/30 p-2 max-h-36 overflow-y-auto flex flex-wrap gap-1">
+                <div className="flex max-h-36 flex-wrap gap-1 overflow-y-auto rounded-md border bg-muted/30 p-2">
                   {s.elements.length === 0 ? (
                     <span className="text-xs text-muted-foreground">Empty set</span>
                   ) : (
                     s.elements.map((el) => (
-                      <span key={el} className="font-mono text-[11px] bg-background border px-1.5 py-0.5">
+                      <span
+                        key={el}
+                        className="rounded-sm border bg-background px-1.5 py-0.5 font-mono text-[11px]"
+                      >
                         {el}
                       </span>
                     ))
@@ -400,8 +564,19 @@ export function PolicyPage() {
             </Card>
           ))}
           {sets.length === 0 && (
-            <Card className="p-8 text-center text-sm text-muted-foreground md:col-span-2">
-              No <code className="font-mono">nftables_sets</code> defined in <code className="font-mono">devices.yaml</code>.
+            <Card className="md:col-span-2">
+              <Empty className="py-12">
+                <EmptyHeader>
+                  <EmptyMedia variant="icon">
+                    <Shield />
+                  </EmptyMedia>
+                  <EmptyTitle>No nftables sets configured</EmptyTitle>
+                  <EmptyDescription>
+                    Define <code className="font-mono">nftables_sets</code> in{' '}
+                    <code className="font-mono">devices.yaml</code> to inspect live set membership.
+                  </EmptyDescription>
+                </EmptyHeader>
+              </Empty>
             </Card>
           )}
         </TabsContent>
@@ -409,21 +584,28 @@ export function PolicyPage() {
 
       {/* Add Override Dialog */}
       <Dialog open={ovOpen} onOpenChange={setOvOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add Temporary Override</DialogTitle>
-            <DialogDescription>Override a device's tag membership in SQLite without touching devices.yaml.</DialogDescription>
+            <DialogDescription>
+              Override tag membership in SQLite without editing devices.yaml.
+            </DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label>Device MAC or IP</Label>
-              <Input value={ovTarget} onChange={(e) => setOvTarget(e.target.value)} placeholder="aa:bb:cc:dd:ee:ff or 10.100.10.12" className="font-mono text-xs" />
+              <Input
+                value={ovTarget}
+                onChange={(e) => setOvTarget(e.target.value)}
+                placeholder="aa:bb:cc:dd:ee:ff or 10.100.10.12"
+                className="font-mono text-xs"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Action</Label>
                 <Select value={ovAction} onValueChange={setOvAction}>
-                  <SelectTrigger>
+                  <SelectTrigger className="w-full">
                     <SelectValue />
                   </SelectTrigger>
                   <SelectContent>
@@ -432,15 +614,20 @@ export function PolicyPage() {
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Tag</Label>
-                <Input value={ovTag} onChange={(e) => setOvTag(e.target.value)} placeholder="paused" className="font-mono text-xs" />
+                <Input
+                  value={ovTag}
+                  onChange={(e) => setOvTag(e.target.value)}
+                  placeholder="paused"
+                  className="font-mono text-xs"
+                />
               </div>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label>Duration</Label>
               <Select value={ovDuration} onValueChange={setOvDuration}>
-                <SelectTrigger>
+                <SelectTrigger className="w-full">
                   <SelectValue />
                 </SelectTrigger>
                 <SelectContent>
@@ -452,96 +639,137 @@ export function PolicyPage() {
                 </SelectContent>
               </Select>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label>Reason (optional)</Label>
-              <Input value={ovReason} onChange={(e) => setOvReason(e.target.value)} placeholder="Firmware update, bedtime, etc." />
+              <Input
+                value={ovReason}
+                onChange={(e) => setOvReason(e.target.value)}
+                placeholder="Firmware update, bedtime, etc."
+              />
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOvOpen(false)}>Cancel</Button>
-            <Button onClick={handleCreateOverride}>Apply Override</Button>
+            <Button variant="outline" onClick={() => setOvOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleCreateOverride} disabled={!ovTarget.trim()}>
+              Apply Override
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Add Schedule Dialog */}
       <Dialog open={scOpen} onOpenChange={setScOpen}>
-        <DialogContent>
+        <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add Recurring Schedule</DialogTitle>
             <DialogDescription>Supports overnight windows (e.g. 21:00 to 07:00).</DialogDescription>
           </DialogHeader>
           <div className="space-y-3 text-sm">
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label>Schedule Name</Label>
-              <Input value={scName} onChange={(e) => setScName(e.target.value)} placeholder="Kids bedtime" />
+              <Input
+                value={scName}
+                onChange={(e) => setScName(e.target.value)}
+                placeholder="Kids bedtime"
+              />
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Target Type</Label>
                 <Select value={scTargetType} onValueChange={setScTargetType}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="tag">Tag group</SelectItem>
                     <SelectItem value="device">Single device</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Target Value</Label>
-                <Input value={scTargetValue} onChange={(e) => setScTargetValue(e.target.value)} placeholder={scTargetType === 'tag' ? 'kids' : 'device-id / MAC'} className="font-mono text-xs" />
+                <Input
+                  value={scTargetValue}
+                  onChange={(e) => setScTargetValue(e.target.value)}
+                  placeholder={scTargetType === 'tag' ? 'kids' : 'device-id / MAC'}
+                  className="font-mono text-xs"
+                />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Action</Label>
                 <Select value={scAction} onValueChange={setScAction}>
-                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectTrigger className="w-full">
+                    <SelectValue />
+                  </SelectTrigger>
                   <SelectContent>
                     <SelectItem value="add">add</SelectItem>
                     <SelectItem value="remove">remove</SelectItem>
                   </SelectContent>
                 </Select>
               </div>
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <Label>Tag</Label>
-                <Input value={scTag} onChange={(e) => setScTag(e.target.value)} placeholder="paused" className="font-mono text-xs" />
+                <Input
+                  value={scTag}
+                  onChange={(e) => setScTag(e.target.value)}
+                  placeholder="paused"
+                  className="font-mono text-xs"
+                />
               </div>
             </div>
             <div className="grid grid-cols-2 gap-3">
-              <div className="space-y-1">
-                <Label>Start Time (24h)</Label>
+              <div className="space-y-1.5">
+                <Label>Start (24h)</Label>
                 <Input type="time" value={scStart} onChange={(e) => setScStart(e.target.value)} />
               </div>
-              <div className="space-y-1">
-                <Label>End Time (24h)</Label>
+              <div className="space-y-1.5">
+                <Label>End (24h)</Label>
                 <Input type="time" value={scEnd} onChange={(e) => setScEnd(e.target.value)} />
               </div>
             </div>
-            <div className="space-y-1">
+            <div className="space-y-1.5">
               <Label>Days</Label>
-              <div className="flex flex-wrap gap-1.5">
+              <ToggleGroup
+                type="multiple"
+                variant="outline"
+                size="sm"
+                spacing={1}
+                value={scDays}
+                onValueChange={setScDays}
+                className="flex-wrap"
+              >
                 {DAY_LABELS.map((lbl, idx) => (
-                  <button
-                    key={lbl}
-                    type="button"
-                    onClick={() => toggleDay(idx)}
-                    className={`px-2 py-1 text-xs border cursor-pointer ${
-                      scDays.includes(idx) ? 'bg-primary text-primary-foreground border-primary' : 'bg-muted text-muted-foreground'
-                    }`}
-                  >
+                  <ToggleGroupItem key={lbl} value={String(idx)} className="px-2.5 text-xs">
                     {lbl}
-                  </button>
+                  </ToggleGroupItem>
                 ))}
-              </div>
+              </ToggleGroup>
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setScOpen(false)}>Cancel</Button>
-            <Button onClick={handleUpsertSchedule}>Save Schedule</Button>
+            <Button variant="outline" onClick={() => setScOpen(false)}>
+              Cancel
+            </Button>
+            <Button onClick={handleUpsertSchedule} disabled={!scName.trim() || !scTargetValue.trim()}>
+              Save Schedule
+            </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
+
+      <ConfirmDialog
+        open={Boolean(deleteTarget)}
+        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        title={deleteTarget?.kind === 'override' ? 'Remove override?' : 'Delete schedule?'}
+        description={`Remove "${deleteTarget?.label}"? This takes effect on the next reconciliation cycle.`}
+        confirmLabel={deleteTarget?.kind === 'override' ? 'Remove' : 'Delete'}
+        destructive
+        onConfirm={confirmDelete}
+      />
     </div>
   )
 }

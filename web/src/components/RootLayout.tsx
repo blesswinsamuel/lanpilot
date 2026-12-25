@@ -1,29 +1,27 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
-import { Outlet, NavLink, useOutletContext, useSearchParams } from 'react-router-dom'
+import { Outlet, NavLink, useOutletContext, useSearchParams, useLocation } from 'react-router-dom'
+import { toast } from 'sonner'
 import {
-  LayoutDashboard,
-  Laptop,
-  Network,
-  FileText,
-  Server,
-  Shield,
   Activity,
-  Globe,
-  ScrollText,
-  Waypoints,
-  RefreshCw,
-  Moon,
-  Sun,
-  LogOut,
-  Menu,
   AlertTriangle,
-  Radio,
+  Laptop,
+  LayoutDashboard,
+  Menu,
+  RefreshCw,
+  Search,
+  Shield,
 } from 'lucide-react'
-import { Button } from './ui/button'
-import { Badge } from './ui/badge'
-import { Sheet, SheetContent, SheetTrigger } from './ui/sheet'
-import { Separator } from './ui/separator'
-import { LoginPage } from './LoginPage'
+import { Button } from '@/components/ui/button'
+import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
+import { Separator } from '@/components/ui/separator'
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Kbd } from '@/components/ui/kbd'
+import { SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
+import { AppSidebar } from '@/components/AppSidebar'
+import { CommandPalette } from '@/components/CommandPalette'
+import { StatusBadge } from '@/components/StatusBadge'
+import { LoginPage } from '@/components/LoginPage'
 import { rpcClient, setOnUnauthenticated } from '@/lib/client'
 import { cn } from '@/lib/utils'
 import { type Period, isPeriod, getPeriodRange, PERIODS } from '@/lib/period'
@@ -55,22 +53,78 @@ export function useRootOutletContext() {
   return useOutletContext<RootOutletContext>()
 }
 
-interface NavItem {
-  to: string
-  label: string
-  icon: React.ElementType
-  badge?: number | string
-  badgeVariant?: 'default' | 'warn' | 'dot-ok' | 'dot-err' | 'dot-warn'
+const ROUTE_TITLES: Record<string, string> = {
+  '/overview': 'Overview',
+  '/devices': 'Devices',
+  '/connections': 'Connections',
+  '/leases': 'DHCP Leases',
+  '/dns': 'DNS Records',
+  '/policy': 'Access & Policy',
+  '/health': 'Internet Health',
+  '/tailscale': 'Tailscale',
+  '/ddns': 'DDNS',
+  '/audit': 'Audit Log',
+}
+
+function MobileBottomNav({ unknownCount }: { unknownCount: number }) {
+  const { setOpenMobile } = useSidebar()
+  const { pathname } = useLocation()
+
+  const items = [
+    { to: '/overview', label: 'Overview', icon: LayoutDashboard },
+    { to: '/devices', label: 'Devices', icon: Laptop, dot: unknownCount > 0 },
+    { to: '/policy', label: 'Policy', icon: Shield },
+    { to: '/health', label: 'Health', icon: Activity },
+  ]
+
+  return (
+    <nav className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:hidden pb-[env(safe-area-inset-bottom)]">
+      <div className="grid h-14 grid-cols-5">
+        {items.map((item) => {
+          const Icon = item.icon
+          const active =
+            item.to === '/devices'
+              ? pathname === '/devices' || pathname.startsWith('/devices/')
+              : pathname === item.to
+          return (
+            <NavLink
+              key={item.to}
+              to={item.to}
+              className={cn(
+                'relative flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium transition-colors',
+                active ? 'text-primary' : 'text-muted-foreground'
+              )}
+            >
+              <span className="relative">
+                <Icon className="size-4.5" />
+                {item.dot && (
+                  <span className="absolute -right-1 -top-0.5 size-2 rounded-full bg-[var(--status-warn)] ring-2 ring-background" />
+                )}
+              </span>
+              <span>{item.label}</span>
+            </NavLink>
+          )
+        })}
+        <button
+          type="button"
+          onClick={() => setOpenMobile(true)}
+          className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted-foreground transition-colors active:text-foreground"
+        >
+          <Menu className="size-4.5" />
+          <span>More</span>
+        </button>
+      </div>
+    </nav>
+  )
 }
 
 export function RootLayout() {
   const [authChecked, setAuthChecked] = useState(false)
   const [authEnabled, setAuthEnabled] = useState(false)
   const [authenticated, setAuthenticated] = useState(false)
+  const [cmdOpen, setCmdOpen] = useState(false)
 
-  const [isDark, setIsDark] = useState(true)
-  const [mobileNavOpen, setMobileNavOpen] = useState(false)
-
+  const { pathname } = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const periodParam = searchParams.get('period')
   const period: Period = periodParam === '24h' ? '1d' : isPeriod(periodParam) ? periodParam : '1d'
@@ -155,22 +209,26 @@ export function RootLayout() {
 
   const handleManualRefresh = useCallback(() => fetchAllData(true), [fetchAllData])
 
+  const handleReloadConfig = useCallback(async () => {
+    const id = toast.loading('Validating and reloading config…')
+    try {
+      const res = await rpcClient.reloadConfig({})
+      if (res.success) {
+        toast.success('dnsmasq and nftables reloaded', { id })
+      } else {
+        toast.error(res.errorMessage || 'Reload reported errors', { id })
+      }
+      await fetchAllData(false)
+    } catch (err: any) {
+      toast.error(err?.message || 'Reload failed', { id })
+    }
+  }, [fetchAllData])
+
   const handleLogout = async () => {
     try {
       await rpcClient.logout({})
     } finally {
       setAuthenticated(false)
-    }
-  }
-
-  const toggleTheme = () => {
-    const root = document.documentElement
-    if (isDark) {
-      root.classList.remove('dark')
-      setIsDark(false)
-    } else {
-      root.classList.add('dark')
-      setIsDark(true)
     }
   }
 
@@ -189,69 +247,23 @@ export function RootLayout() {
         systemHealth.reloadStatus.configError)
   )
 
-  const navGroups: { title: string; items: NavItem[] }[] = useMemo(
-    () => [
-      {
-        title: 'Monitor',
-        items: [
-          { to: '/overview', label: 'Overview', icon: LayoutDashboard },
-          {
-            to: '/devices',
-            label: 'Devices',
-            icon: Laptop,
-            badge: unknownCount > 0 ? `${unknownCount} new` : devices.length || undefined,
-            badgeVariant: unknownCount > 0 ? 'warn' : 'default',
-          },
-          { to: '/connections', label: 'Connections', icon: Network },
-        ],
-      },
-      {
-        title: 'Network',
-        items: [
-          { to: '/leases', label: 'DHCP Leases', icon: FileText },
-          { to: '/dns', label: 'DNS Records', icon: Server },
-          {
-            to: '/policy',
-            label: 'Access & Policy',
-            icon: Shield,
-            badge: systemHealth?.activeOverridesCount || undefined,
-            badgeVariant: systemHealth?.activeOverridesCount ? 'warn' : 'default',
-          },
-        ],
-      },
-      {
-        title: 'System',
-        items: [
-          {
-            to: '/health',
-            label: 'Internet Health',
-            icon: Activity,
-            badgeVariant:
-              overview?.internetStatus === 'down'
-                ? 'dot-err'
-                : overview?.internetStatus === 'degraded'
-                ? 'dot-warn'
-                : 'dot-ok',
-          },
-          { to: '/tailscale', label: 'Tailscale', icon: Waypoints },
-          {
-            to: '/ddns',
-            label: 'DDNS',
-            icon: Globe,
-            badgeVariant: ddns?.enabled
-              ? ddns.lastSyncStatus === 'success'
-                ? 'dot-ok'
-                : ddns.lastSyncStatus === 'failure'
-                ? 'dot-err'
-                : 'dot-warn'
-              : undefined,
-          },
-          { to: '/audit', label: 'Audit Log', icon: ScrollText },
-        ],
-      },
-    ],
-    [unknownCount, devices.length, systemHealth?.activeOverridesCount, overview?.internetStatus, ddns]
-  )
+  const currentSectionTitle = pathname.startsWith('/devices/')
+    ? 'Device Detail'
+    : ROUTE_TITLES[pathname] || 'LAN Pilot'
+
+  const wanTone =
+    overview?.internetStatus === 'down'
+      ? 'err'
+      : overview?.internetStatus === 'degraded'
+      ? 'warn'
+      : 'ok'
+
+  const wanLabel =
+    overview?.internetStatus === 'down'
+      ? 'WAN Down'
+      : overview?.internetStatus === 'degraded'
+      ? 'WAN Degraded'
+      : 'WAN Online'
 
   const outletContext: RootOutletContext = useMemo(
     () => ({
@@ -269,257 +281,176 @@ export function RootLayout() {
       fromUnix,
       toUnix,
     }),
-    [overview, devices, health, ddns, systemHealth, isConnected, isRefreshing, error, handleManualRefresh, period, handlePeriodChange, fromUnix, toUnix]
+    [
+      overview,
+      devices,
+      health,
+      ddns,
+      systemHealth,
+      isConnected,
+      isRefreshing,
+      error,
+      handleManualRefresh,
+      period,
+      handlePeriodChange,
+      fromUnix,
+      toUnix,
+    ]
   )
 
   if (!authChecked) {
     return (
-      <div className="min-h-screen flex items-center justify-center bg-background text-sm text-muted-foreground">
-        Loading LAN Pilot…
+      <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
+        Connecting to LAN Pilot…
       </div>
     )
   }
 
   if (authEnabled && !authenticated) {
-    return (
-      <LoginPage
-        onSuccess={() => {
-          setAuthenticated(true)
-        }}
-      />
-    )
+    return <LoginPage onSuccess={() => setAuthenticated(true)} />
   }
 
-  const sidebarContent = (onNavigate?: () => void) => (
-    <div className="flex flex-col h-full bg-sidebar text-sidebar-foreground">
-      {/* Brand */}
-      <div className="h-14 px-4 flex items-center gap-2.5 border-b border-sidebar-border shrink-0">
-        <div className="w-7 h-7 bg-sidebar-primary text-sidebar-primary-foreground flex items-center justify-center">
-          <Activity className="w-4 h-4" />
-        </div>
-        <div className="min-w-0">
-          <div className="font-semibold text-sm leading-none tracking-tight truncate">LAN Pilot</div>
-          <div className="text-[11px] text-muted-foreground font-mono mt-0.5 truncate">
-            {overview?.interfaceName || 'lan'} • {overview?.lanSubnetCidr || '10.100.0.0/16'}
-          </div>
-        </div>
-      </div>
-
-      {/* Nav Groups */}
-      <nav className="flex-1 overflow-y-auto px-2.5 py-3 space-y-5">
-        {navGroups.map((group) => (
-          <div key={group.title}>
-            <div className="px-2.5 mb-1.5 text-[10px] font-semibold uppercase tracking-wider text-muted-foreground">
-              {group.title}
-            </div>
-            <div className="space-y-0.5">
-              {group.items.map((item) => {
-                const Icon = item.icon
-                return (
-                  <NavLink
-                    key={item.to}
-                    to={item.to}
-                    onClick={onNavigate}
-                    className={({ isActive }) =>
-                      cn(
-                        'flex items-center justify-between gap-2 px-2.5 py-1.5 text-sm transition-colors',
-                        isActive
-                          ? 'bg-sidebar-accent text-sidebar-accent-foreground font-medium'
-                          : 'text-muted-foreground hover:bg-sidebar-accent/50 hover:text-sidebar-foreground'
-                      )
-                    }
-                  >
-                    <span className="flex items-center gap-2.5 min-w-0">
-                      <Icon className="w-4 h-4 shrink-0" />
-                      <span className="truncate">{item.label}</span>
-                    </span>
-                    {item.badge !== undefined && (
-                      <span
-                        className={cn(
-                          'text-[10px] font-mono px-1.5 py-0.5 shrink-0',
-                          item.badgeVariant === 'warn'
-                            ? 'bg-amber-500/15 text-amber-600 dark:text-amber-400 font-semibold'
-                            : 'bg-muted text-muted-foreground'
-                        )}
-                      >
-                        {item.badge}
-                      </span>
-                    )}
-                    {item.badge === undefined && item.badgeVariant?.startsWith('dot-') && (
-                      <span
-                        className={cn(
-                          'w-1.5 h-1.5 rounded-full shrink-0',
-                          item.badgeVariant === 'dot-ok' && 'bg-emerald-500',
-                          item.badgeVariant === 'dot-warn' && 'bg-amber-500',
-                          item.badgeVariant === 'dot-err' && 'bg-destructive'
-                        )}
-                      />
-                    )}
-                  </NavLink>
-                )
-              })}
-            </div>
-          </div>
-        ))}
-      </nav>
-
-      {/* Footer */}
-      <div className="p-2.5 border-t border-sidebar-border flex items-center justify-between gap-1 shrink-0">
-        <div className="flex items-center gap-1.5 px-2 text-xs text-muted-foreground">
-          <span
-            className={cn(
-              'w-1.5 h-1.5 rounded-full',
-              isConnected ? 'bg-emerald-500' : 'bg-destructive'
-            )}
-          />
-          <span>{isConnected ? 'Connected' : 'Offline'}</span>
-        </div>
-        <div className="flex items-center gap-1">
-          <Button
-            variant="ghost"
-            size="icon"
-            className="h-7 w-7"
-            onClick={toggleTheme}
-            title="Toggle theme"
-          >
-            {isDark ? <Sun className="w-3.5 h-3.5 text-amber-400" /> : <Moon className="w-3.5 h-3.5" />}
-          </Button>
-          {authEnabled && (
-            <Button
-              variant="ghost"
-              size="icon"
-              className="h-7 w-7"
-              onClick={handleLogout}
-              title="Sign out"
-            >
-              <LogOut className="w-3.5 h-3.5" />
-            </Button>
-          )}
-        </div>
-      </div>
-    </div>
-  )
-
   return (
-    <div className="min-h-screen bg-background flex">
-      {/* Desktop Sidebar */}
-      <aside className="hidden lg:flex lg:w-60 lg:shrink-0 lg:flex-col border-r border-sidebar-border sticky top-0 h-screen">
-        {sidebarContent()}
-      </aside>
+    <SidebarProvider>
+      <AppSidebar
+        interfaceName={overview?.interfaceName}
+        subnetCidr={overview?.lanSubnetCidr}
+        isConnected={isConnected}
+        devicesCount={devices.length}
+        unknownCount={unknownCount}
+        activeOverridesCount={systemHealth?.activeOverridesCount || 0}
+        internetStatus={overview?.internetStatus}
+        ddnsEnabled={ddns?.enabled}
+        ddnsStatus={ddns?.lastSyncStatus}
+        authEnabled={authEnabled}
+        onLogout={handleLogout}
+      />
 
-      {/* Main Content Area */}
-      <div className="flex-1 min-w-0 flex flex-col">
-        {/* Top Bar */}
-        <header className="h-14 border-b bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/60 sticky top-0 z-40 px-4 flex items-center justify-between gap-3 shrink-0">
-          <div className="flex items-center gap-2">
-            <Sheet open={mobileNavOpen} onOpenChange={setMobileNavOpen}>
-              <SheetTrigger asChild>
-                <Button variant="ghost" size="icon" className="lg:hidden h-8 w-8">
-                  <Menu className="w-4 h-4" />
-                </Button>
-              </SheetTrigger>
-              <SheetContent side="left" className="p-0 w-60">
-                {sidebarContent(() => setMobileNavOpen(false))}
-              </SheetContent>
-            </Sheet>
-
-            <Badge
-              variant={overview?.internetStatus === 'down' ? 'destructive' : 'outline'}
-              className={cn(
-                'gap-1.5 text-xs font-normal',
-                overview?.internetStatus === 'degraded' &&
-                  'border-amber-500/30 bg-amber-500/10 text-amber-600 dark:text-amber-400',
-                overview?.internetStatus !== 'down' &&
-                  overview?.internetStatus !== 'degraded' &&
-                  'border-emerald-500/30 bg-emerald-500/10 text-emerald-600 dark:text-emerald-400'
-              )}
-            >
-              <Radio className="w-3 h-3" />
-              <span className="hidden sm:inline">
-                {overview?.internetStatus === 'degraded'
-                  ? 'Internet Degraded'
-                  : overview?.internetStatus === 'down'
-                  ? 'Internet Offline'
-                  : 'Internet Online'}
-              </span>
-            </Badge>
-
+      <SidebarInset className="min-w-0">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-5">
+          <div className="flex min-w-0 items-center gap-2">
+            <SidebarTrigger className="shrink-0" />
+            <Separator orientation="vertical" className="mr-1 h-4" />
+            <span className="truncate text-sm font-medium md:hidden">{currentSectionTitle}</span>
+            <StatusBadge
+              tone={wanTone}
+              label={wanLabel}
+              pulse={wanTone === 'ok'}
+              className="hidden sm:inline-flex"
+            />
             {reloadHasError && (
-              <NavLink to="/policy">
-                <Badge variant="destructive" className="gap-1 text-xs font-normal cursor-pointer">
-                  <AlertTriangle className="w-3 h-3" />
-                  Reload Error
-                </Badge>
+              <NavLink to="/policy" className="hidden sm:inline-flex">
+                <StatusBadge tone="err" label="Reload Error" />
               </NavLink>
             )}
           </div>
 
-          <div className="flex items-center gap-2">
-            {/* Global Period Selector */}
-            <div className="flex items-center bg-muted p-0.5 border border-border/50 shrink-0">
-              {PERIODS.map((p) => (
-                <button
-                  key={p}
-                  type="button"
-                  onClick={() => handlePeriodChange(p)}
-                  className={cn(
-                    'px-2 py-0.5 text-xs font-mono font-medium transition-colors cursor-pointer',
-                    period === p
-                      ? 'bg-background text-foreground shadow-xs font-semibold'
-                      : 'text-muted-foreground hover:text-foreground'
-                  )}
-                >
-                  {p}
-                </button>
-              ))}
-            </div>
+          <div className="flex items-center gap-1.5 sm:gap-2">
+            {/* Command Palette trigger */}
+            <Button
+              variant="outline"
+              size="sm"
+              onClick={() => setCmdOpen(true)}
+              className="h-8 gap-2 text-muted-foreground sm:w-44 sm:justify-between lg:w-56"
+            >
+              <span className="flex items-center gap-1.5">
+                <Search className="size-3.5" />
+                <span className="hidden sm:inline text-xs">Jump to…</span>
+              </span>
+              <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
+            </Button>
 
-            <Separator orientation="vertical" className="h-5 hidden sm:block" />
+            {/* Period selector: Select on mobile, ToggleGroup on md+ */}
+            <Select value={period} onValueChange={(v) => handlePeriodChange(v as Period)}>
+              <SelectTrigger size="sm" className="h-8 w-[68px] font-mono text-xs md:hidden">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent align="end">
+                {PERIODS.map((p) => (
+                  <SelectItem key={p} value={p} className="font-mono text-xs">
+                    {p}
+                  </SelectItem>
+                ))}
+              </SelectContent>
+            </Select>
+
+            <ToggleGroup
+              type="single"
+              variant="outline"
+              size="sm"
+              spacing={0}
+              value={period}
+              onValueChange={(v) => v && handlePeriodChange(v as Period)}
+              className="hidden md:inline-flex"
+            >
+              {PERIODS.map((p) => (
+                <ToggleGroupItem key={p} value={p} className="h-8 px-2.5 font-mono text-[11px]">
+                  {p}
+                </ToggleGroupItem>
+              ))}
+            </ToggleGroup>
 
             <Button
               variant="outline"
               size="icon"
-              className="h-8 w-8"
+              className="size-8 shrink-0"
               onClick={handleManualRefresh}
               disabled={isRefreshing}
               title="Refresh"
             >
-              <RefreshCw className={cn('w-3.5 h-3.5', isRefreshing && 'animate-spin')} />
+              <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
             </Button>
           </div>
         </header>
 
-        {/* Page Body */}
-        <main className="flex-1 p-4 md:p-6 max-w-7xl w-full mx-auto space-y-5">
+        <main className="mx-auto w-full max-w-7xl flex-1 space-y-5 p-3.5 pb-20 sm:p-5 md:p-6 md:pb-8">
           {error && (
-            <div className="p-3 bg-destructive/10 border border-destructive/20 text-destructive text-sm flex items-center justify-between">
-              <span>Connection error: {error}</span>
-              <Button variant="ghost" size="sm" onClick={handleManualRefresh}>
-                Retry
-              </Button>
-            </div>
+            <Alert variant="destructive">
+              <AlertTriangle className="size-4" />
+              <AlertTitle>Connection lost</AlertTitle>
+              <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
+                <span>{error}</span>
+                <Button variant="outline" size="xs" onClick={handleManualRefresh}>
+                  Retry
+                </Button>
+              </AlertDescription>
+            </Alert>
           )}
 
           {reloadHasError && (
-            <div className="p-3 bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-300 text-xs flex items-start justify-between gap-3">
-              <div className="space-y-0.5">
-                <div className="font-semibold flex items-center gap-1.5">
-                  <AlertTriangle className="w-3.5 h-3.5" />
-                  Last config reload reported errors
-                </div>
-                {systemHealth?.reloadStatus?.configError && <div>Config: {systemHealth.reloadStatus.configError}</div>}
-                {systemHealth?.reloadStatus?.dnsmasqError && <div>dnsmasq: {systemHealth.reloadStatus.dnsmasqError}</div>}
-                {systemHealth?.reloadStatus?.nftablesError && <div>nftables: {systemHealth.reloadStatus.nftablesError}</div>}
-              </div>
-              <NavLink to="/policy" className="underline whitespace-nowrap">
-                Inspect Policy
-              </NavLink>
-            </div>
+            <Alert className="border-[var(--status-warn)]/40 bg-[var(--status-warn)]/5">
+              <AlertTriangle className="size-4 text-[var(--status-warn)]" />
+              <AlertTitle className="text-[var(--status-warn)]">Last config reload reported errors</AlertTitle>
+              <AlertDescription className="space-y-1 text-xs">
+                {systemHealth?.reloadStatus?.configError && (
+                  <div className="font-mono">config: {systemHealth.reloadStatus.configError}</div>
+                )}
+                {systemHealth?.reloadStatus?.dnsmasqError && (
+                  <div className="font-mono">dnsmasq: {systemHealth.reloadStatus.dnsmasqError}</div>
+                )}
+                {systemHealth?.reloadStatus?.nftablesError && (
+                  <div className="font-mono">nftables: {systemHealth.reloadStatus.nftablesError}</div>
+                )}
+                <NavLink to="/policy" className="inline-block underline underline-offset-4">
+                  Inspect Access &amp; Policy
+                </NavLink>
+              </AlertDescription>
+            </Alert>
           )}
 
           <Outlet context={outletContext} />
         </main>
-      </div>
-    </div>
+
+        <MobileBottomNav unknownCount={unknownCount} />
+      </SidebarInset>
+
+      <CommandPalette
+        open={cmdOpen}
+        onOpenChange={setCmdOpen}
+        devices={devices}
+        onRefresh={handleManualRefresh}
+        onReloadConfig={handleReloadConfig}
+      />
+    </SidebarProvider>
   )
 }

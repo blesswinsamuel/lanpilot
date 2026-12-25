@@ -1,13 +1,36 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { ArrowLeft, Power, Zap, Pencil, RefreshCw, Pause, Shield } from 'lucide-react'
+import { toast } from 'sonner'
+import {
+  ArrowLeft,
+  Copy,
+  Network,
+  Pencil,
+  Power,
+  RefreshCw,
+  Shield,
+  Trash2,
+  Zap,
+} from 'lucide-react'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
+import {
+  Breadcrumb,
+  BreadcrumbItem,
+  BreadcrumbLink,
+  BreadcrumbList,
+  BreadcrumbPage,
+  BreadcrumbSeparator,
+} from '@/components/ui/breadcrumb'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { StatusBadge } from '@/components/StatusBadge'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
@@ -22,11 +45,11 @@ import {
   formatDateTime,
   formatChartTime,
 } from '@/lib/format'
-import type { ConnectionEntry, PingDeviceResponse, WakeOnLanResponse } from '@/gen/lanpilot/v1/lanpilot_pb'
+import type { ConnectionEntry, PingDeviceResponse } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 const chartConfig = {
-  download: { label: 'Download', color: '#10b981' },
-  upload: { label: 'Upload', color: '#0ea5e9' },
+  download: { label: 'Download', color: 'var(--chart-1)' },
+  upload: { label: 'Upload', color: 'var(--chart-2)' },
 } satisfies ChartConfig
 
 export function DeviceDetailPage() {
@@ -42,9 +65,13 @@ export function DeviceDetailPage() {
 
   const [pingResult, setPingResult] = useState<PingDeviceResponse | null>(null)
   const [pingLoading, setPingLoading] = useState(false)
-  const [wolResult, setWolResult] = useState<WakeOnLanResponse | null>(null)
   const [wolLoading, setWolLoading] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+
+  const copyValue = (label: string, val: string) => {
+    navigator.clipboard.writeText(val)
+    toast.success(`Copied ${label}`)
+  }
 
   const fetchHistory = useCallback(async () => {
     if (!ip) return
@@ -110,6 +137,13 @@ export function DeviceDetailPage() {
     try {
       const res = await rpcClient.pingDevice({ ipAddr: ip, packetCount: 4 })
       setPingResult(res)
+      if (res.isReachable) {
+        toast.success(`Ping OK · avg ${formatLatency(res.avgLatencySeconds)}`)
+      } else {
+        toast.error(res.errorMessage || 'Device unreachable')
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Ping failed')
     } finally {
       setPingLoading(false)
     }
@@ -124,7 +158,13 @@ export function DeviceDetailPage() {
         ipAddr: device.ipAddr,
         interface: device.interface || '',
       })
-      setWolResult(res)
+      if (res.success) {
+        toast.success(`WoL packet sent via ${res.broadcastAddr}`)
+      } else {
+        toast.error(res.errorMessage || 'Wake-on-LAN failed')
+      }
+    } catch (err: any) {
+      toast.error(err?.message || 'Wake-on-LAN failed')
     } finally {
       setWolLoading(false)
     }
@@ -134,56 +174,95 @@ export function DeviceDetailPage() {
     return (
       <div className="space-y-4">
         <Button variant="ghost" size="sm" asChild>
-          <Link to="/devices" className="gap-1.5">
-            <ArrowLeft className="w-4 h-4" /> Back to Devices
+          <Link to="/devices">
+            <ArrowLeft className="size-4" /> Back to Devices
           </Link>
         </Button>
-        <Card className="p-8 text-center text-sm text-muted-foreground">
-          Device <span className="font-mono">{ip}</span> not found.
+        <Card>
+          <Empty className="py-12">
+            <EmptyHeader>
+              <EmptyTitle>Device not found</EmptyTitle>
+              <EmptyDescription>
+                No device with IP <span className="font-mono">{ip}</span> is currently in inventory.
+              </EmptyDescription>
+            </EmptyHeader>
+          </Empty>
         </Card>
       </div>
     )
   }
 
-  const { icon: Icon } = getDeviceCategory(device.hostname, device.vendor)
+  const { icon: Icon, label: categoryLabel } = getDeviceCategory(device.hostname, device.vendor)
   const isOnline = device.status === 'active' || device.status === 'static'
   const scoped = scope === 'wan' ? device.wan : scope === 'lan' ? device.lan : device.total
 
+  const totalProtoBytes = (device.protocols || []).reduce(
+    (sum, p) => sum + Number(p.traffic?.downloadBytes || 0) + Number(p.traffic?.uploadBytes || 0),
+    0
+  )
+
   return (
     <div className="space-y-5">
-      <div className="flex flex-col md:flex-row md:items-start justify-between gap-4">
+      <Breadcrumb>
+        <BreadcrumbList>
+          <BreadcrumbItem>
+            <BreadcrumbLink asChild>
+              <Link to="/devices">Devices</Link>
+            </BreadcrumbLink>
+          </BreadcrumbItem>
+          <BreadcrumbSeparator />
+          <BreadcrumbItem>
+            <BreadcrumbPage>{device.hostname || device.ipAddr}</BreadcrumbPage>
+          </BreadcrumbItem>
+        </BreadcrumbList>
+      </Breadcrumb>
+
+      {/* Header */}
+      <div className="flex flex-col gap-4 lg:flex-row lg:items-start lg:justify-between">
         <div className="flex items-start gap-3">
-          <Button variant="ghost" size="icon" asChild className="mt-0.5">
-            <Link to="/devices">
-              <ArrowLeft className="w-4 h-4" />
-            </Link>
-          </Button>
-          <div>
-            <div className="flex items-center gap-2 flex-wrap">
-              <Icon className="w-5 h-5 text-muted-foreground" />
-              <h1 className="text-2xl font-semibold tracking-tight">{device.hostname || device.ipAddr}</h1>
+          <div className="flex size-11 shrink-0 items-center justify-center rounded-lg border bg-muted/60 text-foreground">
+            <Icon className="size-5" />
+          </div>
+          <div className="min-w-0 space-y-1.5">
+            <div className="flex flex-wrap items-center gap-2">
+              <h1 className="text-xl font-semibold tracking-tight sm:text-2xl">
+                {device.hostname || device.ipAddr}
+              </h1>
               {device.isPaused ? (
-                <Badge variant="outline" className="gap-1 border-amber-500/40 bg-amber-500/10 text-amber-600">
-                  <Pause className="w-3 h-3" /> Paused
-                </Badge>
+                <StatusBadge tone="warn" label="Paused" />
               ) : isOnline ? (
-                <Badge variant="outline" className="border-emerald-500/30 bg-emerald-500/10 text-emerald-600">
-                  Online
-                </Badge>
+                <StatusBadge tone="ok" label="Online" pulse />
               ) : (
-                <Badge variant="secondary">Offline</Badge>
+                <StatusBadge tone="muted" label="Offline" />
               )}
-              {!device.isConfigured && (
-                <Badge variant="outline" className="border-amber-500/40 text-amber-600">
-                  Unconfigured
+              {!device.isConfigured && <StatusBadge tone="warn" label="Unconfigured" />}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5 text-xs">
+              <button
+                type="button"
+                onClick={() => copyValue('IP address', device.ipAddr)}
+                className="inline-flex items-center gap-1 rounded-sm border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
+              >
+                {device.ipAddr}
+                <Copy className="size-2.5 text-muted-foreground" />
+              </button>
+              {device.macAddr && (
+                <button
+                  type="button"
+                  onClick={() => copyValue('MAC address', device.macAddr)}
+                  className="inline-flex items-center gap-1 rounded-sm border bg-muted/40 px-1.5 py-0.5 font-mono text-[11px] hover:bg-muted"
+                >
+                  {device.macAddr}
+                  <Copy className="size-2.5 text-muted-foreground" />
+                </button>
+              )}
+              {device.vlan && (
+                <Badge variant="secondary" className="font-mono text-[10px]">
+                  vlan:{device.vlan}
                 </Badge>
               )}
-            </div>
-            <div className="text-xs font-mono text-muted-foreground mt-1 flex flex-wrap gap-x-3 gap-y-0.5">
-              <span>{device.ipAddr}</span>
-              <span>{device.macAddr}</span>
-              {device.vendor && <span>{device.vendor}</span>}
-              {device.vlan && <span>vlan:{device.vlan}</span>}
+              <span className="text-muted-foreground">{device.vendor || categoryLabel}</span>
             </div>
           </div>
         </div>
@@ -191,47 +270,94 @@ export function DeviceDetailPage() {
         <div className="flex flex-wrap items-center gap-2">
           <DeviceQuickPolicy device={device} onChanged={fetchAllData} />
           {device.macAddr && (
-            <Button variant="outline" size="sm" onClick={handleWake} disabled={wolLoading} className="gap-1.5">
-              <Power className="w-3.5 h-3.5" />
+            <Button variant="outline" size="sm" onClick={handleWake} disabled={wolLoading}>
+              <Power className="size-3.5" />
               {wolLoading ? 'Sending…' : 'Wake'}
             </Button>
           )}
-          <Button variant="outline" size="sm" onClick={handlePing} disabled={pingLoading} className="gap-1.5">
-            <Zap className="w-3.5 h-3.5" />
+          <Button variant="outline" size="sm" onClick={handlePing} disabled={pingLoading}>
+            <Zap className="size-3.5" />
             {pingLoading ? 'Pinging…' : 'Ping'}
           </Button>
-          <Button variant="outline" size="sm" onClick={() => setEditOpen(true)} className="gap-1.5">
-            <Pencil className="w-3.5 h-3.5" />
-            {device.isConfigured ? 'Edit' : 'Configure'}
+          <Button variant="outline" size="sm" onClick={() => setEditOpen(true)}>
+            <Pencil className="size-3.5" />
+            {device.isConfigured ? 'Edit' : 'Reserve'}
           </Button>
         </div>
       </div>
 
-      {(pingResult || wolResult) && (
-        <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
-          {pingResult && (
-            <Card className="p-3 text-xs font-mono">
-              {pingResult.isReachable ? (
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  Ping OK • avg {formatLatency(pingResult.avgLatencySeconds)} • min {formatLatency(pingResult.minLatencySeconds)} • max {formatLatency(pingResult.maxLatencySeconds)} • loss {(pingResult.packetLossRatio * 100).toFixed(0)}%
+      {/* Quick KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card size="sm">
+          <CardContent className="space-y-0.5">
+            <div className="text-xs text-muted-foreground">WAN Down ({period})</div>
+            <div className="font-mono text-base font-semibold sm:text-lg">
+              {formatBytes(device.wan?.downloadBytes)}
+            </div>
+            <div className="font-mono text-[11px] text-[var(--chart-1)]">
+              {formatRate(device.wan?.downloadBytesPerSec)}
+            </div>
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardContent className="space-y-0.5">
+            <div className="text-xs text-muted-foreground">WAN Up ({period})</div>
+            <div className="font-mono text-base font-semibold sm:text-lg">
+              {formatBytes(device.wan?.uploadBytes)}
+            </div>
+            <div className="font-mono text-[11px] text-[var(--chart-2)]">
+              {formatRate(device.wan?.uploadBytesPerSec)}
+            </div>
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardContent className="space-y-0.5">
+            <div className="text-xs text-muted-foreground">LAN Local ({period})</div>
+            <div className="font-mono text-base font-semibold sm:text-lg">
+              {formatBytes(Number(device.lan?.downloadBytes || 0) + Number(device.lan?.uploadBytes || 0))}
+            </div>
+            <div className="font-mono text-[11px] text-muted-foreground">
+              {device.peers?.length || 0} peer{(device.peers?.length || 0) === 1 ? '' : 's'}
+            </div>
+          </CardContent>
+        </Card>
+        <Card size="sm">
+          <CardContent className="space-y-0.5">
+            <div className="text-xs text-muted-foreground">Last Seen</div>
+            <div className="font-mono text-base font-semibold sm:text-lg">
+              {isOnline ? 'Now' : formatRelativeTime(device.lastSeenUnix)}
+            </div>
+            <div className="truncate font-mono text-[11px] text-muted-foreground">
+              {device.interface || 'lan'}
+            </div>
+          </CardContent>
+        </Card>
+      </div>
+
+      {/* Inline Ping Diagnostic */}
+      {pingResult && (
+        <Card size="sm" className={pingResult.isReachable ? 'border-[var(--status-ok)]/30' : 'border-destructive/30'}>
+          <CardContent className="flex flex-wrap items-center justify-between gap-2 text-xs font-mono">
+            {pingResult.isReachable ? (
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-1">
+                <StatusBadge tone="ok" label="Reachable" />
+                <span>avg {formatLatency(pingResult.avgLatencySeconds)}</span>
+                <span className="text-muted-foreground">min {formatLatency(pingResult.minLatencySeconds)}</span>
+                <span className="text-muted-foreground">max {formatLatency(pingResult.maxLatencySeconds)}</span>
+                <span className="text-muted-foreground">
+                  loss {(pingResult.packetLossRatio * 100).toFixed(0)}%
                 </span>
-              ) : (
-                <span className="text-destructive">Ping failed: {pingResult.errorMessage || 'unreachable'}</span>
-              )}
-            </Card>
-          )}
-          {wolResult && (
-            <Card className="p-3 text-xs font-mono">
-              {wolResult.success ? (
-                <span className="text-emerald-600 dark:text-emerald-400">
-                  WoL magic packet sent to {wolResult.macAddr} via {wolResult.broadcastAddr}
-                </span>
-              ) : (
-                <span className="text-destructive">WoL failed: {wolResult.errorMessage}</span>
-              )}
-            </Card>
-          )}
-        </div>
+              </div>
+            ) : (
+              <span className="text-destructive">
+                Ping failed: {pingResult.errorMessage || 'Host unreachable'}
+              </span>
+            )}
+            <Button variant="ghost" size="xs" onClick={() => setPingResult(null)}>
+              Dismiss
+            </Button>
+          </CardContent>
+        </Card>
       )}
 
       <Tabs defaultValue="traffic" onValueChange={(v) => v === 'connections' && fetchConnections()}>
@@ -241,46 +367,67 @@ export function DeviceDetailPage() {
           <TabsTrigger value="policy">Policy &amp; Info</TabsTrigger>
         </TabsList>
 
-        <TabsContent value="traffic" className="space-y-4 mt-4">
+        <TabsContent value="traffic" className="mt-4 space-y-4">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-              <div>
-                <CardTitle className="text-base">Bandwidth History ({period})</CardTitle>
-                <CardDescription className="font-mono text-xs mt-0.5">
-                  ↓ {formatBytes(scoped?.downloadBytes)} ({formatRate(scoped?.downloadBytesPerSec)}) • ↑ {formatBytes(scoped?.uploadBytes)} ({formatRate(scoped?.uploadBytesPerSec)})
+            <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+              <div className="space-y-1">
+                <CardTitle>Bandwidth History ({period})</CardTitle>
+                <CardDescription className="font-mono text-xs">
+                  ↓ {formatBytes(scoped?.downloadBytes)} ({formatRate(scoped?.downloadBytesPerSec)}) · ↑{' '}
+                  {formatBytes(scoped?.uploadBytes)} ({formatRate(scoped?.uploadBytesPerSec)})
                 </CardDescription>
               </div>
-              <div className="flex items-center bg-muted p-0.5 border border-border/50">
-                {(['wan', 'lan', 'total'] as const).map((s) => (
-                  <button
-                    key={s}
-                    type="button"
-                    onClick={() => setScope(s)}
-                    className={`px-2 py-0.5 text-xs uppercase cursor-pointer ${
-                      scope === s ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground'
-                    }`}
-                  >
-                    {s}
-                  </button>
-                ))}
-              </div>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={scope}
+                onValueChange={(v) => v && setScope(v as 'wan' | 'lan' | 'total')}
+              >
+                <ToggleGroupItem value="wan" className="h-7 px-2.5 text-[11px] uppercase">
+                  WAN
+                </ToggleGroupItem>
+                <ToggleGroupItem value="lan" className="h-7 px-2.5 text-[11px] uppercase">
+                  LAN
+                </ToggleGroupItem>
+                <ToggleGroupItem value="total" className="h-7 px-2.5 text-[11px] uppercase">
+                  Total
+                </ToggleGroupItem>
+              </ToggleGroup>
             </CardHeader>
             <CardContent>
               {history.length === 0 ? (
-                <div className="h-[240px] flex items-center justify-center text-sm text-muted-foreground">
+                <div className="flex h-[240px] items-center justify-center text-sm text-muted-foreground">
                   No historical samples for this period.
                 </div>
               ) : (
                 <ChartContainer config={chartConfig} className="h-[240px] w-full">
                   <AreaChart data={history}>
-                    <CartesianGrid vertical={false} strokeDasharray="3 3" opacity={0.3} />
-                    <XAxis dataKey="time" tickLine={false} axisLine={false} minTickGap={40} fontSize={11} />
-                    <YAxis tickLine={false} axisLine={false} width={68} fontSize={11} tickFormatter={(v) => formatRate(Number(v))} />
+                    <defs>
+                      <linearGradient id="devDlGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.28} />
+                        <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.01} />
+                      </linearGradient>
+                      <linearGradient id="devUlGrad" x1="0" y1="0" x2="0" y2="1">
+                        <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.24} />
+                        <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.01} />
+                      </linearGradient>
+                    </defs>
+                    <CartesianGrid vertical={false} strokeDasharray="3 3" strokeOpacity={0.4} />
+                    <XAxis dataKey="time" tickLine={false} axisLine={false} minTickGap={40} fontSize={10} />
+                    <YAxis
+                      tickLine={false}
+                      axisLine={false}
+                      width={64}
+                      fontSize={10}
+                      tickFormatter={(v) => formatRate(Number(v))}
+                    />
                     <ChartTooltip
                       content={
                         <ChartTooltipContent
                           formatter={(val, name) => (
-                            <div className="flex items-center justify-between gap-4 w-full">
+                            <div className="flex w-full items-center justify-between gap-4">
                               <span className="capitalize text-muted-foreground">{String(name)}</span>
                               <span className="font-mono font-medium">{formatRate(Number(val))}</span>
                             </div>
@@ -288,83 +435,83 @@ export function DeviceDetailPage() {
                         />
                       }
                     />
-                    <Area type="monotone" dataKey="download" stroke="#10b981" strokeWidth={2} fill="#10b981" fillOpacity={0.18} isAnimationActive={false} />
-                    <Area type="monotone" dataKey="upload" stroke="#0ea5e9" strokeWidth={2} fill="#0ea5e9" fillOpacity={0.15} isAnimationActive={false} />
+                    <Area
+                      type="monotone"
+                      dataKey="download"
+                      stroke="var(--chart-1)"
+                      strokeWidth={1.75}
+                      fill="url(#devDlGrad)"
+                      isAnimationActive={false}
+                    />
+                    <Area
+                      type="monotone"
+                      dataKey="upload"
+                      stroke="var(--chart-2)"
+                      strokeWidth={1.75}
+                      fill="url(#devUlGrad)"
+                      isAnimationActive={false}
+                    />
                   </AreaChart>
                 </ChartContainer>
               )}
             </CardContent>
           </Card>
 
-          <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+          <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader>
                 <CardTitle className="text-sm">Protocols</CardTitle>
               </CardHeader>
-              <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Protocol</TableHead>
-                      <TableHead className="text-right">Down</TableHead>
-                      <TableHead className="text-right">Up</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(device.protocols || []).map((p) => (
-                      <TableRow key={p.protocol}>
-                        <TableCell className="font-mono text-xs">{p.protocol}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(p.traffic?.downloadBytes)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(p.traffic?.uploadBytes)}</TableCell>
-                      </TableRow>
-                    ))}
-                    {(!device.protocols || device.protocols.length === 0) && (
-                      <TableRow>
-                        <TableCell colSpan={3} className="text-center text-xs text-muted-foreground py-6">
-                          No protocol data.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
+              <CardContent className="space-y-3">
+                {(device.protocols || []).length === 0 ? (
+                  <p className="py-4 text-center text-xs text-muted-foreground">No protocol data.</p>
+                ) : (
+                  device.protocols.map((p) => {
+                    const sum = Number(p.traffic?.downloadBytes || 0) + Number(p.traffic?.uploadBytes || 0)
+                    const pct = totalProtoBytes > 0 ? Math.round((sum / totalProtoBytes) * 100) : 0
+                    return (
+                      <div key={p.protocol} className="space-y-1">
+                        <div className="flex items-center justify-between text-xs">
+                          <span className="font-mono font-medium">{p.protocol}</span>
+                          <span className="font-mono text-muted-foreground">
+                            ↓ {formatBytes(p.traffic?.downloadBytes)} · ↑ {formatBytes(p.traffic?.uploadBytes)}
+                          </span>
+                        </div>
+                        <Progress value={pct} className="h-1.5" />
+                      </div>
+                    )
+                  })
+                )}
               </CardContent>
             </Card>
 
             <Card>
-              <CardHeader className="pb-2">
+              <CardHeader>
                 <CardTitle className="text-sm">LAN Peers</CardTitle>
               </CardHeader>
-              <CardContent>
-                <Table>
-                  <TableHeader>
-                    <TableRow>
-                      <TableHead>Peer</TableHead>
-                      <TableHead className="text-right">Down</TableHead>
-                      <TableHead className="text-right">Up</TableHead>
-                    </TableRow>
-                  </TableHeader>
-                  <TableBody>
-                    {(device.peers || []).slice(0, 10).map((pr) => (
-                      <TableRow key={pr.ipAddr}>
-                        <TableCell className="text-xs">
-                          <Link to={`/devices/${encodeURIComponent(pr.ipAddr)}`} className="hover:underline font-medium">
-                            {pr.hostname || pr.ipAddr}
-                          </Link>
+              <CardContent className="p-0">
+                {(device.peers || []).length === 0 ? (
+                  <p className="px-4 py-8 text-center text-xs text-muted-foreground">No LAN peer traffic.</p>
+                ) : (
+                  <div className="divide-y">
+                    {device.peers.slice(0, 10).map((pr) => (
+                      <Link
+                        key={pr.ipAddr}
+                        to={`/devices/${encodeURIComponent(pr.ipAddr)}`}
+                        className="flex items-center justify-between gap-2 px-4 py-2.5 text-xs hover:bg-muted/40"
+                      >
+                        <div className="min-w-0">
+                          <div className="truncate font-medium">{pr.hostname || pr.ipAddr}</div>
                           <div className="font-mono text-[10px] text-muted-foreground">{pr.ipAddr}</div>
-                        </TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(pr.traffic?.downloadBytes)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(pr.traffic?.uploadBytes)}</TableCell>
-                      </TableRow>
+                        </div>
+                        <div className="shrink-0 text-right font-mono text-[11px] text-muted-foreground">
+                          <div>↓ {formatBytes(pr.traffic?.downloadBytes)}</div>
+                          <div>↑ {formatBytes(pr.traffic?.uploadBytes)}</div>
+                        </div>
+                      </Link>
                     ))}
-                    {(!device.peers || device.peers.length === 0) && (
-                      <TableRow>
-                        <TableCell colSpan={3} className="text-center text-xs text-muted-foreground py-6">
-                          No LAN peer traffic.
-                        </TableCell>
-                      </TableRow>
-                    )}
-                  </TableBody>
-                </Table>
+                  </div>
+                )}
               </CardContent>
             </Card>
           </div>
@@ -372,106 +519,166 @@ export function DeviceDetailPage() {
 
         <TabsContent value="connections" className="mt-4">
           <Card>
-            <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
+            <CardHeader className="flex flex-row items-start justify-between gap-2">
               <div>
-                <CardTitle className="text-base">Active Connections (conntrack)</CardTitle>
-                <CardDescription>Live snapshot from /proc/net/nf_conntrack for {device.ipAddr}</CardDescription>
+                <CardTitle>Active Connections</CardTitle>
+                <CardDescription>Live conntrack snapshot for {device.ipAddr}</CardDescription>
               </div>
-              <Button variant="outline" size="sm" onClick={fetchConnections} disabled={connLoading} className="gap-1.5">
-                <RefreshCw className={`w-3.5 h-3.5 ${connLoading ? 'animate-spin' : ''}`} />
+              <Button variant="outline" size="sm" onClick={fetchConnections} disabled={connLoading}>
+                <RefreshCw className={connLoading ? 'size-3.5 animate-spin' : 'size-3.5'} />
                 Refresh
               </Button>
             </CardHeader>
-            <CardContent>
-              {connError && <div className="text-xs text-destructive mb-3">{connError}</div>}
-              <Table>
-                <TableHeader>
-                  <TableRow>
-                    <TableHead>Proto</TableHead>
-                    <TableHead>Remote Endpoint</TableHead>
-                    <TableHead>State</TableHead>
-                    <TableHead className="text-right">Sent</TableHead>
-                    <TableHead className="text-right">Recv</TableHead>
-                  </TableRow>
-                </TableHeader>
-                <TableBody>
-                  {connections.map((c, idx) => {
-                    const isOutgoing = c.srcIp === device.ipAddr
-                    const remoteIp = isOutgoing ? c.dstIp : c.srcIp
-                    const remotePort = isOutgoing ? c.dstPort : c.srcPort
-                    const remoteHost = isOutgoing ? c.dstHostname : c.srcHostname
-                    return (
-                      <TableRow key={idx}>
-                        <TableCell className="font-mono text-xs">{c.protocol}</TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {remoteHost ? `${remoteHost} (${remoteIp}:${remotePort})` : `${remoteIp}:${remotePort}`}
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(c.bytesSent)}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">{formatBytes(c.bytesRecv)}</TableCell>
-                      </TableRow>
-                    )
-                  })}
-                  {connections.length === 0 && (
-                    <TableRow>
-                      <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">
-                        {connLoading ? 'Loading connections…' : 'No active connections found.'}
-                      </TableCell>
-                    </TableRow>
-                  )}
-                </TableBody>
-              </Table>
+            <CardContent className="p-0">
+              {connError && <div className="px-4 pb-3 text-xs text-destructive">{connError}</div>}
+              {connections.length === 0 ? (
+                <Empty className="py-10">
+                  <EmptyHeader>
+                    <EmptyMedia variant="icon">
+                      <Network />
+                    </EmptyMedia>
+                    <EmptyTitle>{connLoading ? 'Loading connections…' : 'No active connections'}</EmptyTitle>
+                    <EmptyDescription>Open sockets tracked by nf_conntrack appear here.</EmptyDescription>
+                  </EmptyHeader>
+                </Empty>
+              ) : (
+                <>
+                  <div className="hidden md:block">
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead className="pl-4">Proto</TableHead>
+                          <TableHead>Remote Endpoint</TableHead>
+                          <TableHead>State</TableHead>
+                          <TableHead className="text-right">Sent</TableHead>
+                          <TableHead className="pr-4 text-right">Recv</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {connections.map((c, idx) => {
+                          const isOutgoing = c.srcIp === device.ipAddr
+                          const remoteIp = isOutgoing ? c.dstIp : c.srcIp
+                          const remotePort = isOutgoing ? c.dstPort : c.srcPort
+                          const remoteHost = isOutgoing ? c.dstHostname : c.srcHostname
+                          return (
+                            <TableRow key={idx}>
+                              <TableCell className="pl-4">
+                                <Badge variant="secondary" className="font-mono text-[10px]">
+                                  {c.protocol}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="font-mono text-xs">
+                                {remoteHost
+                                  ? `${remoteHost} (${remoteIp}:${remotePort})`
+                                  : `${remoteIp}:${remotePort}`}
+                              </TableCell>
+                              <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
+                              <TableCell className="text-right font-mono text-xs">
+                                {formatBytes(c.bytesSent)}
+                              </TableCell>
+                              <TableCell className="pr-4 text-right font-mono text-xs">
+                                {formatBytes(c.bytesRecv)}
+                              </TableCell>
+                            </TableRow>
+                          )
+                        })}
+                      </TableBody>
+                    </Table>
+                  </div>
+
+                  <div className="divide-y md:hidden">
+                    {connections.map((c, idx) => {
+                      const isOutgoing = c.srcIp === device.ipAddr
+                      const remoteIp = isOutgoing ? c.dstIp : c.srcIp
+                      const remotePort = isOutgoing ? c.dstPort : c.srcPort
+                      const remoteHost = isOutgoing ? c.dstHostname : c.srcHostname
+                      return (
+                        <div key={idx} className="space-y-1 px-4 py-2.5 text-xs">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate font-mono font-medium">
+                              {remoteHost || remoteIp}:{remotePort}
+                            </span>
+                            <Badge variant="secondary" className="font-mono text-[10px] shrink-0">
+                              {c.protocol}
+                            </Badge>
+                          </div>
+                          <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                            <span>{c.state || '--'}</span>
+                            <span>
+                              ↑ {formatBytes(c.bytesSent)} · ↓ {formatBytes(c.bytesRecv)}
+                            </span>
+                          </div>
+                        </div>
+                      )
+                    })}
+                  </div>
+                </>
+              )}
             </CardContent>
           </Card>
         </TabsContent>
 
-        <TabsContent value="policy" className="grid grid-cols-1 lg:grid-cols-2 gap-4 mt-4">
+        <TabsContent value="policy" className="mt-4 grid grid-cols-1 gap-4 lg:grid-cols-2">
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm flex items-center gap-1.5">
-                <Shield className="w-4 h-4" /> Effective Tags &amp; Overrides
+              <CardTitle className="flex items-center gap-2 text-sm">
+                <Shield className="size-4 text-muted-foreground" />
+                Effective Tags &amp; Overrides
               </CardTitle>
             </CardHeader>
-            <CardContent className="space-y-4 text-sm">
-              <div>
-                <div className="text-xs text-muted-foreground mb-1.5">Effective Tags (after overrides &amp; schedules)</div>
+            <CardContent className="space-y-4">
+              <div className="space-y-1.5">
+                <div className="text-xs text-muted-foreground">Effective Tags</div>
                 <div className="flex flex-wrap gap-1.5">
-                  {(device.effectiveTags || []).map((t) => (
-                    <Badge key={t} variant={t === 'paused' ? 'destructive' : 'secondary'} className="font-mono text-xs">
-                      {t}
-                    </Badge>
-                  ))}
+                  {(device.effectiveTags || []).map((t) =>
+                    t === 'paused' ? (
+                      <StatusBadge key={t} tone="warn" label={t} className="font-mono text-xs" />
+                    ) : (
+                      <Badge key={t} variant="secondary" className="font-mono text-xs">
+                        {t}
+                      </Badge>
+                    )
+                  )}
                   {(!device.effectiveTags || device.effectiveTags.length === 0) && (
                     <span className="text-xs text-muted-foreground">None</span>
                   )}
                 </div>
               </div>
-              <div>
-                <div className="text-xs text-muted-foreground mb-1.5">Active Manual Overrides</div>
+
+              <div className="space-y-2">
+                <div className="text-xs text-muted-foreground">Active Manual Overrides</div>
                 {(device.activeOverrides || []).length === 0 ? (
-                  <div className="text-xs text-muted-foreground">No active manual overrides.</div>
+                  <p className="text-xs text-muted-foreground">No active manual overrides.</p>
                 ) : (
                   <div className="space-y-2">
                     {device.activeOverrides.map((ov) => (
-                      <div key={String(ov.id)} className="flex items-center justify-between p-2 border text-xs">
-                        <div>
-                          <span className="font-mono font-semibold">
+                      <div
+                        key={String(ov.id)}
+                        className="flex items-center justify-between gap-2 rounded-md border bg-muted/25 p-2.5 text-xs"
+                      >
+                        <div className="min-w-0">
+                          <div className="font-mono font-medium">
                             {ov.action} {ov.tag}
-                          </span>
-                          <div className="text-muted-foreground">
-                            {ov.expiresAtUnix > 0n ? `Expires ${formatRelativeTime(ov.expiresAtUnix)}` : 'Indefinite'}
-                            {ov.reason ? ` • ${ov.reason}` : ''}
+                          </div>
+                          <div className="truncate text-muted-foreground">
+                            {ov.expiresAtUnix > 0n
+                              ? `Expires ${formatRelativeTime(ov.expiresAtUnix)}`
+                              : 'Indefinite'}
+                            {ov.reason ? ` · ${ov.reason}` : ''}
                           </div>
                         </div>
                         <Button
                           variant="ghost"
-                          size="xs"
+                          size="icon-xs"
+                          className="hover:text-destructive"
                           onClick={async () => {
                             await rpcClient.deleteOverride({ id: ov.id })
+                            toast.success('Override removed')
                             fetchAllData()
                           }}
+                          title="Remove override"
                         >
-                          Remove
+                          <Trash2 className="size-3.5" />
                         </Button>
                       </div>
                     ))}
@@ -483,35 +690,27 @@ export function DeviceDetailPage() {
 
           <Card>
             <CardHeader>
-              <CardTitle className="text-sm">Device Metadata</CardTitle>
+              <CardTitle className="text-sm">Metadata</CardTitle>
             </CardHeader>
-            <CardContent className="space-y-2 text-xs">
-              <div className="flex justify-between py-1 border-b">
-                <span className="text-muted-foreground">First Seen</span>
-                <span className="font-mono">{formatDateTime(device.firstSeenUnix)}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b">
-                <span className="text-muted-foreground">Last Seen</span>
-                <span className="font-mono">{formatDateTime(device.lastSeenUnix)}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b">
-                <span className="text-muted-foreground">Interface</span>
-                <span className="font-mono">{device.interface || '--'}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b">
-                <span className="text-muted-foreground">DHCP Hostname</span>
-                <span className="font-mono">{device.dhcpLease?.hostname || '--'}</span>
-              </div>
-              <div className="flex justify-between py-1 border-b">
-                <span className="text-muted-foreground">Lease Expires</span>
-                <span className="font-mono">
-                  {device.dhcpLease?.expireUnix ? formatRelativeTime(device.dhcpLease.expireUnix) : '--'}
-                </span>
-              </div>
-              <div className="flex justify-between py-1">
-                <span className="text-muted-foreground">Configured ID</span>
-                <span className="font-mono">{device.configId || '--'}</span>
-              </div>
+            <CardContent>
+              <dl className="divide-y text-xs">
+                {[
+                  ['First Seen', formatDateTime(device.firstSeenUnix)],
+                  ['Last Seen', formatDateTime(device.lastSeenUnix)],
+                  ['Interface', device.interface || '--'],
+                  ['DHCP Hostname', device.dhcpLease?.hostname || '--'],
+                  [
+                    'Lease Expires',
+                    device.dhcpLease?.expireUnix ? formatRelativeTime(device.dhcpLease.expireUnix) : '--',
+                  ],
+                  ['Config ID', device.configId || '--'],
+                ].map(([label, value]) => (
+                  <div key={label} className="flex items-center justify-between gap-4 py-2.5">
+                    <dt className="text-muted-foreground">{label}</dt>
+                    <dd className="truncate font-mono">{value}</dd>
+                  </div>
+                ))}
+              </dl>
             </CardContent>
           </Card>
         </TabsContent>

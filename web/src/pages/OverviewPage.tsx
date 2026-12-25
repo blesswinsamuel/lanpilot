@@ -1,25 +1,31 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { Link } from 'react-router-dom'
 import {
-  Cpu,
-  HardDrive,
-  MemoryStick,
-  Thermometer,
-  Clock,
   Activity,
+  AlertCircle,
   ArrowDown,
   ArrowUp,
-  AlertCircle,
-  Pause,
   ChevronRight,
+  Clock,
+  Cpu,
+  EthernetPort,
+  Laptop,
+  Pause,
   Shield,
+  Thermometer,
 } from 'lucide-react'
 import { AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Progress } from '@/components/ui/progress'
+import { Separator } from '@/components/ui/separator'
+import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { PageHeader } from '@/components/PageHeader'
+import { StatusBadge, StatusDot } from '@/components/StatusBadge'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
@@ -29,7 +35,9 @@ import { getDeviceCategory } from '@/lib/device-icons'
 import {
   formatBytes,
   formatRate,
+  formatPacketsRate,
   formatLatency,
+  formatPercent,
   formatDuration,
   formatChartTime,
   formatRelativeTime,
@@ -37,8 +45,8 @@ import {
 import type { Device } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 const trafficChartConfig = {
-  download: { label: 'Download', color: '#10b981' },
-  upload: { label: 'Upload', color: '#0ea5e9' },
+  download: { label: 'Download', color: 'var(--chart-1)' },
+  upload: { label: 'Upload', color: 'var(--chart-2)' },
 } satisfies ChartConfig
 
 interface ChartPoint {
@@ -50,13 +58,21 @@ interface ChartPoint {
 export function OverviewPage() {
   const { overview, devices, systemHealth, period, fetchAllData } = useRootOutletContext()
   const [scope, setScope] = useState<'wan' | 'lan'>('wan')
+  const [unit, setUnit] = useState<'bytes' | 'packets'>('bytes')
   const [chartData, setChartData] = useState<ChartPoint[]>([])
   const [editingDevice, setEditingDevice] = useState<Device | null>(null)
 
   const fetchSeries = useCallback(async () => {
     try {
       const { fromUnix, toUnix, stepSeconds } = getPeriodRange(period)
-      const metric = scope === 'wan' ? 'wan_traffic_bytes_rate' : 'lan_traffic_bytes_rate'
+      const metric =
+        scope === 'wan'
+          ? unit === 'bytes'
+            ? 'wan_traffic_bytes_rate'
+            : 'wan_traffic_packets_rate'
+          : unit === 'bytes'
+          ? 'lan_traffic_bytes_rate'
+          : 'lan_traffic_packets_rate'
       const res = await rpcClient.queryTimeSeries({
         queries: [
           { metricName: metric, matchLabels: { direction: 'ingress' } },
@@ -85,7 +101,7 @@ export function OverviewPage() {
     } catch (err) {
       console.error('Failed to fetch overview series:', err)
     }
-  }, [period, scope])
+  }, [period, scope, unit])
 
   useEffect(() => {
     fetchSeries()
@@ -101,10 +117,8 @@ export function OverviewPage() {
     () => onlineDevices.filter((d) => !d.isConfigured),
     [onlineDevices]
   )
-  const pausedDevices = useMemo(
-    () => devices.filter((d) => d.isPaused),
-    [devices]
-  )
+  const pausedDevices = useMemo(() => devices.filter((d) => d.isPaused), [devices])
+
   const topConsumers = useMemo(
     () =>
       [...devices]
@@ -117,133 +131,342 @@ export function OverviewPage() {
     [devices]
   )
 
+  const maxConsumerBytes = useMemo(() => {
+    const first = topConsumers[0]
+    if (!first) return 0
+    return Number(first.wan?.downloadBytes || 0) + Number(first.wan?.uploadBytes || 0)
+  }, [topConsumers])
+
   const memUsedBytes =
     systemHealth && systemHealth.memTotalBytes > 0n
       ? Number(systemHealth.memTotalBytes - systemHealth.memAvailBytes)
       : 0
   const memTotalBytes = Number(systemHealth?.memTotalBytes || 0)
-  const memPct = memTotalBytes > 0 ? Math.round((memUsedBytes / memTotalBytes) * 100) : 0
+  const memPct = memTotalBytes > 0 ? Math.min(100, Math.round((memUsedBytes / memTotalBytes) * 100)) : 0
 
   const diskUsedBytes =
     systemHealth && systemHealth.diskTotalBytes > 0n
       ? Number(systemHealth.diskTotalBytes - systemHealth.diskAvailBytes)
       : 0
   const diskTotalBytes = Number(systemHealth?.diskTotalBytes || 0)
-  const diskPct = diskTotalBytes > 0 ? Math.round((diskUsedBytes / diskTotalBytes) * 100) : 0
+  const diskPct = diskTotalBytes > 0 ? Math.min(100, Math.round((diskUsedBytes / diskTotalBytes) * 100)) : 0
 
   const traffic = scope === 'wan' ? overview?.wan : overview?.lan
+  const formatVal = (v: number) => (unit === 'bytes' ? formatRate(v) : formatPacketsRate(v))
+
+  const wanTone =
+    overview?.internetStatus === 'down'
+      ? 'err'
+      : overview?.internetStatus === 'degraded'
+      ? 'warn'
+      : 'ok'
+
+  const interfaces = systemHealth?.interfaces || []
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-end justify-between gap-2">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Overview</h1>
-          <p className="text-sm text-muted-foreground">
-            {onlineDevices.length} online • {devices.length} total known &amp; discovered devices
-          </p>
-        </div>
-        <div className="flex items-center gap-2 text-xs text-muted-foreground font-mono">
-          {overview?.internetLatencySeconds ? (
-            <span>WAN RTT {formatLatency(overview.internetLatencySeconds)}</span>
-          ) : null}
-        </div>
+      <PageHeader
+        title="Overview"
+        description={
+          <span className="font-mono text-xs">
+            {overview?.interfaceName || 'lan'} · {overview?.lanSubnetCidr || '10.100.0.0/16'} · Window {period}
+          </span>
+        }
+      />
+
+      {/* Primary KPI Strip */}
+      <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">
+        <Card size="sm">
+          <CardContent className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>WAN Live</span>
+              <ArrowDown className="size-3.5 text-[var(--chart-1)]" />
+            </div>
+            <div className="font-mono text-lg font-semibold tracking-tight sm:text-xl">
+              {formatRate(overview?.wan?.downloadBytesPerSec)}
+            </div>
+            <div className="flex items-center justify-between gap-2 font-mono text-[11px] text-muted-foreground">
+              <span className="flex items-center gap-0.5 text-[var(--chart-2)]">
+                <ArrowUp className="size-3" />
+                {formatRate(overview?.wan?.uploadBytesPerSec)}
+              </span>
+              <span className="truncate">{formatBytes(overview?.wan?.downloadBytes)}</span>
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card size="sm">
+          <CardContent className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Devices</span>
+              <Laptop className="size-3.5" />
+            </div>
+            <div className="flex items-baseline gap-1.5 font-mono text-lg font-semibold tracking-tight sm:text-xl">
+              <span>{onlineDevices.length}</span>
+              <span className="text-xs font-normal text-muted-foreground">/ {devices.length}</span>
+            </div>
+            <div className="flex items-center gap-2 text-[11px]">
+              {unknownDevices.length > 0 ? (
+                <Link
+                  to="/devices?filter=unknown"
+                  className="font-medium text-[var(--status-warn)] hover:underline"
+                >
+                  {unknownDevices.length} unknown
+                </Link>
+              ) : (
+                <span className="text-muted-foreground">All online known</span>
+              )}
+              {pausedDevices.length > 0 && (
+                <span className="text-muted-foreground">· {pausedDevices.length} paused</span>
+              )}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card size="sm">
+          <CardContent className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>WAN Latency</span>
+              <Activity className="size-3.5" />
+            </div>
+            <div className="flex items-center gap-2 font-mono text-lg font-semibold tracking-tight sm:text-xl">
+              <span>{formatLatency(overview?.internetLatencySeconds)}</span>
+              <StatusDot tone={wanTone} />
+            </div>
+            <div className="font-mono text-[11px] text-muted-foreground">
+              Jitter {formatLatency(overview?.internetJitterSeconds)} · Loss{' '}
+              {formatPercent(overview?.internetPacketLossRatio)}
+            </div>
+          </CardContent>
+        </Card>
+
+        <Card size="sm">
+          <CardContent className="space-y-1.5">
+            <div className="flex items-center justify-between text-xs text-muted-foreground">
+              <span>Uptime</span>
+              <Clock className="size-3.5" />
+            </div>
+            <div className="font-mono text-lg font-semibold tracking-tight sm:text-xl">
+              {systemHealth?.uptimeSeconds ? formatDuration(systemHealth.uptimeSeconds) : '--'}
+            </div>
+            <div className="flex items-center gap-1.5 font-mono text-[11px] text-muted-foreground">
+              <Thermometer className="size-3" />
+              <span>{systemHealth?.tempCelsius ? `${systemHealth.tempCelsius.toFixed(0)}°C` : '--'}</span>
+              <span>· Load {systemHealth ? systemHealth.load1.toFixed(2) : '--'}</span>
+            </div>
+          </CardContent>
+        </Card>
       </div>
 
-      {/* Router System Health Strip */}
-      <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>CPU Load</span>
-            <Cpu className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {systemHealth ? systemHealth.load1.toFixed(2) : '--'}
-          </div>
-          <div className="text-[11px] text-muted-foreground font-mono">
-            {systemHealth ? `${systemHealth.load5.toFixed(2)} / ${systemHealth.load15.toFixed(2)}` : '5m / 15m'}
-          </div>
+      {/* Main Chart + Router Appliance Vitals */}
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-3">
+        <Card className="xl:col-span-2">
+          <CardHeader className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
+            <div className="space-y-1">
+              <CardTitle>{scope === 'wan' ? 'WAN Throughput' : 'LAN Throughput'}</CardTitle>
+              <CardDescription className="flex flex-wrap items-center gap-x-4 gap-y-1 font-mono text-xs">
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2 rounded-full bg-[var(--chart-1)]" />
+                  <span className="text-foreground font-medium">
+                    {unit === 'bytes'
+                      ? formatRate(traffic?.downloadBytesPerSec)
+                      : formatPacketsRate(traffic?.downloadPacketsPerSec)}
+                  </span>
+                  <span className="text-muted-foreground">({formatBytes(traffic?.downloadBytes)})</span>
+                </span>
+                <span className="flex items-center gap-1.5">
+                  <span className="size-2 rounded-full bg-[var(--chart-2)]" />
+                  <span className="text-foreground font-medium">
+                    {unit === 'bytes'
+                      ? formatRate(traffic?.uploadBytesPerSec)
+                      : formatPacketsRate(traffic?.uploadPacketsPerSec)}
+                  </span>
+                  <span className="text-muted-foreground">({formatBytes(traffic?.uploadBytes)})</span>
+                </span>
+              </CardDescription>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={scope}
+                onValueChange={(v) => v && setScope(v as 'wan' | 'lan')}
+              >
+                <ToggleGroupItem value="wan" className="h-7 px-2.5 text-[11px] uppercase">
+                  WAN
+                </ToggleGroupItem>
+                <ToggleGroupItem value="lan" className="h-7 px-2.5 text-[11px] uppercase">
+                  LAN
+                </ToggleGroupItem>
+              </ToggleGroup>
+              <ToggleGroup
+                type="single"
+                variant="outline"
+                size="sm"
+                spacing={0}
+                value={unit}
+                onValueChange={(v) => v && setUnit(v as 'bytes' | 'packets')}
+              >
+                <ToggleGroupItem value="bytes" className="h-7 px-2.5 text-[11px]">
+                  Bytes
+                </ToggleGroupItem>
+                <ToggleGroupItem value="packets" className="h-7 px-2.5 text-[11px]">
+                  Pkts
+                </ToggleGroupItem>
+              </ToggleGroup>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {chartData.length === 0 ? (
+              <div className="flex h-[240px] items-center justify-center text-sm text-muted-foreground">
+                Waiting for traffic samples…
+              </div>
+            ) : (
+              <ChartContainer config={trafficChartConfig} className="h-[240px] w-full sm:h-[260px]">
+                <AreaChart data={chartData} margin={{ top: 8, right: 6, left: 0, bottom: 0 }}>
+                  <defs>
+                    <linearGradient id="ovDlGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--chart-1)" stopOpacity={0.28} />
+                      <stop offset="95%" stopColor="var(--chart-1)" stopOpacity={0.01} />
+                    </linearGradient>
+                    <linearGradient id="ovUlGrad" x1="0" y1="0" x2="0" y2="1">
+                      <stop offset="5%" stopColor="var(--chart-2)" stopOpacity={0.24} />
+                      <stop offset="95%" stopColor="var(--chart-2)" stopOpacity={0.01} />
+                    </linearGradient>
+                  </defs>
+                  <CartesianGrid vertical={false} strokeDasharray="3 3" strokeOpacity={0.4} />
+                  <XAxis dataKey="time" tickLine={false} axisLine={false} minTickGap={42} fontSize={10} />
+                  <YAxis
+                    tickLine={false}
+                    axisLine={false}
+                    width={64}
+                    fontSize={10}
+                    tickFormatter={(v) => formatVal(Number(v))}
+                  />
+                  <ChartTooltip
+                    content={
+                      <ChartTooltipContent
+                        formatter={(val, name) => (
+                          <div className="flex w-full items-center justify-between gap-4">
+                            <span className="capitalize text-muted-foreground">{String(name)}</span>
+                            <span className="font-mono font-medium">{formatVal(Number(val))}</span>
+                          </div>
+                        )}
+                      />
+                    }
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="download"
+                    stroke="var(--chart-1)"
+                    strokeWidth={1.75}
+                    fill="url(#ovDlGrad)"
+                    isAnimationActive={false}
+                  />
+                  <Area
+                    type="monotone"
+                    dataKey="upload"
+                    stroke="var(--chart-2)"
+                    strokeWidth={1.75}
+                    fill="url(#ovUlGrad)"
+                    isAnimationActive={false}
+                  />
+                </AreaChart>
+              </ChartContainer>
+            )}
+          </CardContent>
         </Card>
 
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Memory</span>
-            <MemoryStick className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {memTotalBytes > 0 ? `${memPct}%` : '--'}
-          </div>
-          <div className="text-[11px] text-muted-foreground font-mono">
-            {memTotalBytes > 0 ? `${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)}` : '--'}
-          </div>
-        </Card>
+        {/* Router Appliance Vitals */}
+        <Card>
+          <CardHeader>
+            <CardTitle className="flex items-center gap-2 text-base">
+              <Cpu className="size-4 text-muted-foreground" />
+              Router System
+            </CardTitle>
+            <CardDescription className="font-mono text-xs">
+              Load avg {systemHealth ? `${systemHealth.load1.toFixed(2)} · ${systemHealth.load5.toFixed(2)} · ${systemHealth.load15.toFixed(2)}` : '--'}
+            </CardDescription>
+          </CardHeader>
+          <CardContent className="space-y-4">
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Memory</span>
+                <span className="font-mono font-medium">
+                  {memTotalBytes > 0 ? `${memPct}% · ${formatBytes(memUsedBytes)} / ${formatBytes(memTotalBytes)}` : '--'}
+                </span>
+              </div>
+              <Progress value={memPct} />
+            </div>
 
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Disk</span>
-            <HardDrive className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {diskTotalBytes > 0 ? `${diskPct}%` : '--'}
-          </div>
-          <div className="text-[11px] text-muted-foreground font-mono">
-            {diskTotalBytes > 0 ? `${formatBytes(systemHealth?.diskAvailBytes)} free` : '--'}
-          </div>
-        </Card>
+            <div className="space-y-1.5">
+              <div className="flex items-center justify-between text-xs">
+                <span className="text-muted-foreground">Storage</span>
+                <span className="font-mono font-medium">
+                  {diskTotalBytes > 0 ? `${diskPct}% · ${formatBytes(systemHealth?.diskAvailBytes)} free` : '--'}
+                </span>
+              </div>
+              <Progress value={diskPct} />
+            </div>
 
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Temp</span>
-            <Thermometer className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {systemHealth?.tempCelsius ? `${systemHealth.tempCelsius.toFixed(0)}°C` : '--'}
-          </div>
-          <div className="text-[11px] text-muted-foreground">thermal max</div>
-        </Card>
+            <Separator />
 
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Uptime</span>
-            <Clock className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {systemHealth?.uptimeSeconds ? formatDuration(systemHealth.uptimeSeconds) : '--'}
-          </div>
-          <div className="text-[11px] text-muted-foreground">router host</div>
-        </Card>
-
-        <Card className="p-3.5">
-          <div className="flex items-center justify-between text-xs text-muted-foreground">
-            <span>Latency</span>
-            <Activity className="w-3.5 h-3.5" />
-          </div>
-          <div className="text-lg font-semibold font-mono mt-1">
-            {formatLatency(overview?.internetLatencySeconds)}
-          </div>
-          <div className="text-[11px] text-muted-foreground capitalize">
-            {overview?.internetStatus || 'unknown'}
-          </div>
+            <div className="space-y-2">
+              <div className="flex items-center gap-1.5 text-xs font-medium text-muted-foreground">
+                <EthernetPort className="size-3.5" />
+                <span>Interfaces ({interfaces.length})</span>
+              </div>
+              {interfaces.length === 0 ? (
+                <p className="text-xs text-muted-foreground">No interface link data reported.</p>
+              ) : (
+                <div className="grid grid-cols-1 gap-1.5">
+                  {interfaces.slice(0, 6).map((iface) => {
+                    const isUp = iface.operState.toLowerCase() === 'up'
+                    return (
+                      <div
+                        key={iface.name}
+                        className="flex items-center justify-between rounded-md border bg-muted/30 px-2.5 py-1.5 text-xs"
+                      >
+                        <div className="flex min-w-0 items-center gap-2">
+                          <StatusDot tone={isUp ? 'ok' : 'muted'} />
+                          <span className="truncate font-mono font-medium">{iface.name}</span>
+                        </div>
+                        <div className="flex items-center gap-2 font-mono text-[11px] text-muted-foreground shrink-0">
+                          {iface.speedMbps > 0n && <span>{Number(iface.speedMbps)}M</span>}
+                          <span className={isUp ? 'text-[var(--status-ok)]' : ''}>
+                            {iface.operState || 'unknown'}
+                          </span>
+                        </div>
+                      </div>
+                    )
+                  })}
+                </div>
+              )}
+            </div>
+          </CardContent>
         </Card>
       </div>
 
-      {/* Attention Callouts: Unknown Devices & Active Pauses */}
+      {/* Attention Callouts */}
       {(unknownDevices.length > 0 || pausedDevices.length > 0) && (
-        <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
+        <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
           {unknownDevices.length > 0 && (
-            <Card className="border-amber-500/30">
-              <CardHeader className="pb-2.5 flex flex-row items-center justify-between space-y-0">
+            <Card className="border-[var(--status-warn)]/30">
+              <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
                 <div>
-                  <CardTitle className="text-sm font-semibold flex items-center gap-1.5 text-amber-600 dark:text-amber-400">
-                    <AlertCircle className="w-4 h-4" />
-                    {unknownDevices.length} New / Unknown Device{unknownDevices.length > 1 ? 's' : ''}
+                  <CardTitle className="flex items-center gap-2 text-sm text-[var(--status-warn)]">
+                    <AlertCircle className="size-4" />
+                    {unknownDevices.length} Unconfigured Device{unknownDevices.length > 1 ? 's' : ''}
                   </CardTitle>
                   <CardDescription className="text-xs">
-                    Seen on LAN without an entry in devices.yaml
+                    Active on LAN without a reservation in devices.yaml
                   </CardDescription>
                 </div>
                 <Button variant="ghost" size="xs" asChild>
-                  <Link to="/devices?filter=unknown" className="gap-0.5">
-                    View all <ChevronRight className="w-3 h-3" />
+                  <Link to="/devices?filter=unknown">
+                    Review <ChevronRight className="size-3" />
                   </Link>
                 </Button>
               </CardHeader>
@@ -251,24 +474,23 @@ export function OverviewPage() {
                 {unknownDevices.slice(0, 4).map((d) => (
                   <div
                     key={d.macAddr || d.ipAddr}
-                    className="flex items-center justify-between gap-2 p-2 border bg-muted/30"
+                    className="flex items-center justify-between gap-2 rounded-md border bg-muted/25 px-3 py-2"
                   >
                     <div className="min-w-0">
                       <Link
                         to={`/devices/${encodeURIComponent(d.ipAddr)}`}
-                        className="text-sm font-medium hover:underline truncate block"
+                        className="block truncate text-sm font-medium hover:underline"
                       >
                         {d.hostname || d.vendor || d.ipAddr}
                       </Link>
-                      <div className="text-[11px] font-mono text-muted-foreground truncate">
-                        {d.ipAddr} • {d.macAddr}
-                        {d.vendor ? ` • ${d.vendor}` : ''}
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        {d.ipAddr} · {d.macAddr}
                       </div>
                     </div>
-                    <div className="flex items-center gap-1 shrink-0">
+                    <div className="flex shrink-0 items-center gap-1">
                       <DeviceQuickPolicy device={d} onChanged={fetchAllData} compact />
                       <Button variant="outline" size="xs" onClick={() => setEditingDevice(d)}>
-                        Add
+                        Reserve
                       </Button>
                     </div>
                   </div>
@@ -279,10 +501,10 @@ export function OverviewPage() {
 
           {pausedDevices.length > 0 && (
             <Card>
-              <CardHeader className="pb-2.5 flex flex-row items-center justify-between space-y-0">
+              <CardHeader className="flex flex-row items-start justify-between gap-2 pb-2">
                 <div>
-                  <CardTitle className="text-sm font-semibold flex items-center gap-1.5">
-                    <Pause className="w-4 h-4 text-amber-500" />
+                  <CardTitle className="flex items-center gap-2 text-sm">
+                    <Pause className="size-4 text-[var(--status-warn)]" />
                     {pausedDevices.length} Paused Device{pausedDevices.length > 1 ? 's' : ''}
                   </CardTitle>
                   <CardDescription className="text-xs">
@@ -290,8 +512,8 @@ export function OverviewPage() {
                   </CardDescription>
                 </div>
                 <Button variant="ghost" size="xs" asChild>
-                  <Link to="/policy" className="gap-0.5">
-                    Policies <ChevronRight className="w-3 h-3" />
+                  <Link to="/policy">
+                    Policies <ChevronRight className="size-3" />
                   </Link>
                 </Button>
               </CardHeader>
@@ -301,11 +523,16 @@ export function OverviewPage() {
                   return (
                     <div
                       key={d.macAddr || d.ipAddr}
-                      className="flex items-center justify-between gap-2 p-2 border bg-muted/30"
+                      className="flex items-center justify-between gap-2 rounded-md border bg-muted/25 px-3 py-2"
                     >
                       <div className="min-w-0">
-                        <div className="text-sm font-medium truncate">{d.hostname || d.ipAddr}</div>
-                        <div className="text-[11px] font-mono text-muted-foreground">
+                        <Link
+                          to={`/devices/${encodeURIComponent(d.ipAddr)}`}
+                          className="block truncate text-sm font-medium hover:underline"
+                        >
+                          {d.hostname || d.ipAddr}
+                        </Link>
+                        <div className="font-mono text-[11px] text-muted-foreground">
                           {ov?.expiresAtUnix
                             ? `Expires ${formatRelativeTime(ov.expiresAtUnix)}`
                             : ov
@@ -323,196 +550,150 @@ export function OverviewPage() {
         </div>
       )}
 
-      {/* Traffic Chart */}
+      {/* Top WAN Consumers */}
       <Card>
-        <CardHeader className="flex flex-col sm:flex-row sm:items-center justify-between gap-3 pb-3">
+        <CardHeader className="flex flex-row items-center justify-between gap-2">
           <div>
-            <CardTitle className="text-base">
-              {scope === 'wan' ? 'WAN Throughput' : 'LAN Throughput'}
-            </CardTitle>
-            <CardDescription className="flex items-center gap-4 mt-1 font-mono text-xs">
-              <span className="flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
-                <ArrowDown className="w-3 h-3" />
-                {formatRate(traffic?.downloadBytesPerSec)} ({formatBytes(traffic?.downloadBytes)})
-              </span>
-              <span className="flex items-center gap-1 text-sky-600 dark:text-sky-400">
-                <ArrowUp className="w-3 h-3" />
-                {formatRate(traffic?.uploadBytesPerSec)} ({formatBytes(traffic?.uploadBytes)})
-              </span>
-            </CardDescription>
-          </div>
-          <div className="flex items-center bg-muted p-0.5 border border-border/50 w-fit">
-            {(['wan', 'lan'] as const).map((s) => (
-              <button
-                key={s}
-                type="button"
-                onClick={() => setScope(s)}
-                className={`px-2.5 py-1 text-xs font-medium uppercase cursor-pointer ${
-                  scope === s ? 'bg-background text-foreground shadow-xs' : 'text-muted-foreground hover:text-foreground'
-                }`}
-              >
-                {s}
-              </button>
-            ))}
-          </div>
-        </CardHeader>
-        <CardContent>
-          {chartData.length === 0 ? (
-            <div className="h-[240px] flex items-center justify-center text-sm text-muted-foreground">
-              Waiting for traffic samples…
-            </div>
-          ) : (
-            <ChartContainer config={trafficChartConfig} className="h-[240px] w-full">
-              <AreaChart data={chartData} margin={{ top: 8, right: 8, left: 0, bottom: 0 }}>
-                <defs>
-                  <linearGradient id="ovDl" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#10b981" stopOpacity={0.28} />
-                    <stop offset="95%" stopColor="#10b981" stopOpacity={0} />
-                  </linearGradient>
-                  <linearGradient id="ovUl" x1="0" y1="0" x2="0" y2="1">
-                    <stop offset="5%" stopColor="#0ea5e9" stopOpacity={0.25} />
-                    <stop offset="95%" stopColor="#0ea5e9" stopOpacity={0} />
-                  </linearGradient>
-                </defs>
-                <CartesianGrid vertical={false} strokeDasharray="3 3" opacity={0.3} />
-                <XAxis dataKey="time" tickLine={false} axisLine={false} minTickGap={40} fontSize={11} />
-                <YAxis
-                  tickLine={false}
-                  axisLine={false}
-                  width={68}
-                  fontSize={11}
-                  tickFormatter={(v) => formatRate(Number(v))}
-                />
-                <ChartTooltip
-                  content={
-                    <ChartTooltipContent
-                      formatter={(val, name) => (
-                        <div className="flex items-center justify-between gap-4 w-full">
-                          <span className="capitalize text-muted-foreground">{String(name)}</span>
-                          <span className="font-mono font-medium">{formatRate(Number(val))}</span>
-                        </div>
-                      )}
-                    />
-                  }
-                />
-                <Area
-                  type="monotone"
-                  dataKey="download"
-                  stroke="#10b981"
-                  strokeWidth={2}
-                  fill="url(#ovDl)"
-                  isAnimationActive={false}
-                />
-                <Area
-                  type="monotone"
-                  dataKey="upload"
-                  stroke="#0ea5e9"
-                  strokeWidth={2}
-                  fill="url(#ovUl)"
-                  isAnimationActive={false}
-                />
-              </AreaChart>
-            </ChartContainer>
-          )}
-        </CardContent>
-      </Card>
-
-      {/* Top Consumers */}
-      <Card>
-        <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-3">
-          <div>
-            <CardTitle className="text-base">Top WAN Consumers ({period})</CardTitle>
-            <CardDescription>Highest internet bandwidth usage in the selected period</CardDescription>
+            <CardTitle>Top Consumers ({period})</CardTitle>
+            <CardDescription>Highest WAN bandwidth usage in the selected window</CardDescription>
           </div>
           <Button variant="ghost" size="sm" asChild>
-            <Link to="/devices" className="gap-1">
-              All devices <ChevronRight className="w-3.5 h-3.5" />
+            <Link to="/devices">
+              All devices <ChevronRight className="size-3.5" />
             </Link>
           </Button>
         </CardHeader>
-        <CardContent>
-          <Table>
-            <TableHeader>
-              <TableRow>
-                <TableHead>Device</TableHead>
-                <TableHead>VLAN / Tags</TableHead>
-                <TableHead className="text-right">Down</TableHead>
-                <TableHead className="text-right">Up</TableHead>
-                <TableHead className="text-right w-28">Policy</TableHead>
-              </TableRow>
-            </TableHeader>
-            <TableBody>
-              {topConsumers.map((d) => {
-                const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
-                return (
-                  <TableRow key={d.ipAddr || d.macAddr}>
-                    <TableCell>
+        <CardContent className="p-0">
+          {topConsumers.length === 0 ? (
+            <Empty className="py-10">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Shield />
+                </EmptyMedia>
+                <EmptyTitle>No traffic recorded yet</EmptyTitle>
+                <EmptyDescription>Device bandwidth counters appear once eBPF samples arrive.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              {/* Desktop table */}
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Device</TableHead>
+                      <TableHead>Segment</TableHead>
+                      <TableHead className="w-44">Share</TableHead>
+                      <TableHead className="text-right">Down</TableHead>
+                      <TableHead className="text-right">Up</TableHead>
+                      <TableHead className="pr-4 text-right">Policy</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {topConsumers.map((d) => {
+                      const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
+                      const totalBytes = Number(d.wan?.downloadBytes || 0) + Number(d.wan?.uploadBytes || 0)
+                      const sharePct = maxConsumerBytes > 0 ? Math.round((totalBytes / maxConsumerBytes) * 100) : 0
+                      return (
+                        <TableRow key={d.ipAddr || d.macAddr}>
+                          <TableCell className="pl-4">
+                            <Link
+                              to={`/devices/${encodeURIComponent(d.ipAddr)}`}
+                              className="flex items-center gap-2.5 group"
+                            >
+                              <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                                <Icon className="size-4" />
+                              </div>
+                              <div className="min-w-0">
+                                <div className="flex items-center gap-1.5 text-sm font-medium group-hover:underline">
+                                  <span className="truncate">{d.hostname || d.ipAddr}</span>
+                                  {d.isPaused && <StatusBadge tone="warn" label="paused" className="py-0 text-[10px]" />}
+                                </div>
+                                <div className="font-mono text-[11px] text-muted-foreground">{d.ipAddr}</div>
+                              </div>
+                            </Link>
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap gap-1">
+                              {d.vlan && (
+                                <Badge variant="secondary" className="font-mono text-[10px]">
+                                  {d.vlan}
+                                </Badge>
+                              )}
+                              {!d.isConfigured && (
+                                <StatusBadge tone="warn" label="new" className="py-0 text-[10px]" />
+                              )}
+                            </div>
+                          </TableCell>
+                          <TableCell>
+                            <Progress value={sharePct} className="h-1.5" />
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs">
+                            <div>{formatBytes(d.wan?.downloadBytes)}</div>
+                            {d.wan && d.wan.downloadBytesPerSec > 0 && (
+                              <div className="text-[10px] text-[var(--chart-1)]">
+                                {formatRate(d.wan.downloadBytesPerSec)}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="text-right font-mono text-xs">
+                            <div>{formatBytes(d.wan?.uploadBytes)}</div>
+                            {d.wan && d.wan.uploadBytesPerSec > 0 && (
+                              <div className="text-[10px] text-[var(--chart-2)]">
+                                {formatRate(d.wan.uploadBytesPerSec)}
+                              </div>
+                            )}
+                          </TableCell>
+                          <TableCell className="pr-4 text-right">
+                            <div className="flex justify-end">
+                              <DeviceQuickPolicy device={d} onChanged={fetchAllData} compact />
+                            </div>
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
+                  </TableBody>
+                </Table>
+              </div>
+
+              {/* Mobile compact list */}
+              <div className="divide-y md:hidden">
+                {topConsumers.map((d) => {
+                  const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
+                  const totalBytes = Number(d.wan?.downloadBytes || 0) + Number(d.wan?.uploadBytes || 0)
+                  const sharePct = maxConsumerBytes > 0 ? Math.round((totalBytes / maxConsumerBytes) * 100) : 0
+                  return (
+                    <div key={d.ipAddr || d.macAddr} className="flex items-center gap-3 px-4 py-3">
                       <Link
                         to={`/devices/${encodeURIComponent(d.ipAddr)}`}
-                        className="flex items-center gap-2.5 hover:underline"
+                        className="flex min-w-0 flex-1 items-center gap-3"
                       >
-                        <Icon className="w-4 h-4 text-muted-foreground shrink-0" />
-                        <div className="min-w-0">
-                          <div className="font-medium text-sm truncate flex items-center gap-1.5">
-                            <span>{d.hostname || d.ipAddr}</span>
-                            {d.isPaused && (
-                              <Badge variant="outline" className="text-[10px] py-0 px-1 border-amber-500/40 text-amber-600">
-                                paused
-                              </Badge>
-                            )}
+                        <div className="flex size-8 shrink-0 items-center justify-center rounded-md bg-muted text-muted-foreground">
+                          <Icon className="size-4" />
+                        </div>
+                        <div className="min-w-0 flex-1 space-y-1">
+                          <div className="flex items-center justify-between gap-2">
+                            <span className="truncate text-sm font-medium">{d.hostname || d.ipAddr}</span>
+                            <span className="shrink-0 font-mono text-xs text-foreground">
+                              {formatBytes(totalBytes)}
+                            </span>
                           </div>
-                          <div className="text-[11px] font-mono text-muted-foreground">{d.ipAddr}</div>
+                          <Progress value={sharePct} className="h-1" />
+                          <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                            <span>{d.ipAddr}{d.vlan ? ` · ${d.vlan}` : ''}</span>
+                            <span>
+                              ↓ {formatBytes(d.wan?.downloadBytes)} · ↑ {formatBytes(d.wan?.uploadBytes)}
+                            </span>
+                          </div>
                         </div>
                       </Link>
-                    </TableCell>
-                    <TableCell>
-                      <div className="flex flex-wrap gap-1">
-                        {d.vlan && (
-                          <Badge variant="secondary" className="text-[10px] py-0 px-1.5 font-mono">
-                            {d.vlan}
-                          </Badge>
-                        )}
-                        {!d.isConfigured && (
-                          <Badge variant="outline" className="text-[10px] py-0 px-1.5 border-amber-500/40 text-amber-600">
-                            new
-                          </Badge>
-                        )}
-                      </div>
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      <div>{formatBytes(d.wan?.downloadBytes)}</div>
-                      {d.wan && d.wan.downloadBytesPerSec > 0 && (
-                        <div className="text-[10px] text-emerald-600 dark:text-emerald-400">
-                          {formatRate(d.wan.downloadBytesPerSec)}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right font-mono text-xs">
-                      <div>{formatBytes(d.wan?.uploadBytes)}</div>
-                      {d.wan && d.wan.uploadBytesPerSec > 0 && (
-                        <div className="text-[10px] text-sky-600 dark:text-sky-400">
-                          {formatRate(d.wan.uploadBytesPerSec)}
-                        </div>
-                      )}
-                    </TableCell>
-                    <TableCell className="text-right">
-                      <div className="flex justify-end">
-                        <DeviceQuickPolicy device={d} onChanged={fetchAllData} compact />
-                      </div>
-                    </TableCell>
-                  </TableRow>
-                )
-              })}
-              {topConsumers.length === 0 && (
-                <TableRow>
-                  <TableCell colSpan={5} className="text-center text-sm text-muted-foreground py-8">
-                    <Shield className="w-5 h-5 mx-auto mb-1 opacity-50" />
-                    No device traffic recorded yet.
-                  </TableCell>
-                </TableRow>
-              )}
-            </TableBody>
-          </Table>
+                      <DeviceQuickPolicy device={d} onChanged={fetchAllData} compact />
+                    </div>
+                  )
+                })}
+              </div>
+            </>
+          )}
         </CardContent>
       </Card>
 

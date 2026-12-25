@@ -1,14 +1,17 @@
 import { useEffect, useState, useCallback, useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { Search, RefreshCw } from 'lucide-react'
+import { Network, RefreshCw, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
+import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
+import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { PageHeader } from '@/components/PageHeader'
 import { rpcClient } from '@/lib/client'
 import { formatBytes } from '@/lib/format'
 import type { ConnectionEntry } from '@/gen/lanpilot/v1/lanpilot_pb'
@@ -60,30 +63,42 @@ export function ConnectionsPage() {
 
   return (
     <div className="space-y-5">
-      <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
-        <div>
-          <h1 className="text-2xl font-semibold tracking-tight">Active Connections</h1>
-          <p className="text-sm text-muted-foreground">
-            On-demand snapshot from <code className="font-mono text-xs">/proc/net/nf_conntrack</code> (not stored in SQLite)
-          </p>
-        </div>
-        <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2">
-            <Switch id="auto-ct" checked={autoRefresh} onCheckedChange={setAutoRefresh} />
-            <Label htmlFor="auto-ct" className="text-xs text-muted-foreground">
-              Auto (5s)
-            </Label>
-          </div>
-          <Button variant="outline" size="sm" onClick={load} disabled={loading} className="gap-1.5">
-            <RefreshCw className={`w-3.5 h-3.5 ${loading ? 'animate-spin' : ''}`} />
-            Refresh
-          </Button>
-        </div>
-      </div>
+      <PageHeader
+        title="Connections"
+        description={
+          <>
+            On-demand snapshot from <code className="font-mono text-xs">/proc/net/nf_conntrack</code>
+            {connections.length > 0 ? ` · ${filtered.length} shown` : ''}
+          </>
+        }
+        actions={
+          <>
+            <div className="flex items-center gap-2 rounded-md border bg-card px-2.5 h-8">
+              <Switch id="auto-ct" size="sm" checked={autoRefresh} onCheckedChange={setAutoRefresh} />
+              <Label htmlFor="auto-ct" className="cursor-pointer text-xs text-muted-foreground">
+                Auto 5s
+              </Label>
+            </div>
+            <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+              <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
+              Refresh
+            </Button>
+          </>
+        }
+      />
 
-      <div className="flex flex-col sm:flex-row gap-2">
+      <div className="flex flex-col gap-2 sm:flex-row sm:items-center">
+        <div className="relative flex-1 sm:max-w-md">
+          <Search className="pointer-events-none absolute left-2.5 top-1/2 size-3.5 -translate-y-1/2 text-muted-foreground" />
+          <Input
+            value={search}
+            onChange={(e) => setSearch(e.target.value)}
+            placeholder="Filter IP, hostname, port, state…"
+            className="h-8 pl-8 text-xs"
+          />
+        </div>
         <Select value={protocol} onValueChange={setProtocol}>
-          <SelectTrigger className="w-32 h-8 text-xs">
+          <SelectTrigger size="sm" className="h-8 w-full sm:w-32 text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -93,70 +108,102 @@ export function ConnectionsPage() {
             <SelectItem value="ICMP">ICMP</SelectItem>
           </SelectContent>
         </Select>
-        <div className="relative flex-1 max-w-sm">
-          <Search className="w-3.5 h-3.5 text-muted-foreground absolute left-2.5 top-2.5" />
-          <Input
-            value={search}
-            onChange={(e) => setSearch(e.target.value)}
-            placeholder="Filter by IP, hostname, port, state…"
-            className="pl-8 h-8 text-xs"
-          />
-        </div>
       </div>
 
       {errorMsg && (
-        <div className="p-3 bg-destructive/10 border border-destructive/20 text-destructive text-xs">
-          {errorMsg}
-        </div>
+        <Alert variant="destructive">
+          <AlertDescription>{errorMsg}</AlertDescription>
+        </Alert>
       )}
 
       <Card>
         <CardContent className="p-0">
-          <div className="overflow-x-auto">
-            <Table>
-              <TableHeader>
-                <TableRow>
-                  <TableHead>Proto</TableHead>
-                  <TableHead>Source</TableHead>
-                  <TableHead>Destination</TableHead>
-                  <TableHead>State</TableHead>
-                  <TableHead className="text-right">Sent</TableHead>
-                  <TableHead className="text-right">Recv</TableHead>
-                </TableRow>
-              </TableHeader>
-              <TableBody>
+          {filtered.length === 0 ? (
+            <Empty className="py-12">
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <Network />
+                </EmptyMedia>
+                <EmptyTitle>{loading ? 'Reading conntrack…' : 'No connections found'}</EmptyTitle>
+                <EmptyDescription>Active routed flows appear here on refresh.</EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          ) : (
+            <>
+              <div className="hidden md:block">
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Proto</TableHead>
+                      <TableHead>Source</TableHead>
+                      <TableHead>Destination</TableHead>
+                      <TableHead>State</TableHead>
+                      <TableHead className="text-right">Sent</TableHead>
+                      <TableHead className="pr-4 text-right">Recv</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {filtered.map((c, idx) => (
+                      <TableRow key={idx}>
+                        <TableCell className="pl-4">
+                          <Badge variant="secondary" className="font-mono text-[10px]">
+                            {c.protocol}
+                          </Badge>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          <Link
+                            to={`/devices/${encodeURIComponent(c.srcIp)}`}
+                            className="hover:underline"
+                          >
+                            {c.srcHostname || c.srcIp}
+                          </Link>
+                          <span className="text-muted-foreground">:{c.srcPort}</span>
+                        </TableCell>
+                        <TableCell className="font-mono text-xs">
+                          {c.dstHostname ? `${c.dstHostname} (${c.dstIp})` : c.dstIp}
+                          <span className="text-muted-foreground">:{c.dstPort}</span>
+                        </TableCell>
+                        <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
+                        <TableCell className="text-right font-mono text-xs">
+                          {formatBytes(c.bytesSent)}
+                        </TableCell>
+                        <TableCell className="pr-4 text-right font-mono text-xs">
+                          {formatBytes(c.bytesRecv)}
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                  </TableBody>
+                </Table>
+              </div>
+
+              <div className="divide-y md:hidden">
                 {filtered.map((c, idx) => (
-                  <TableRow key={idx}>
-                    <TableCell>
-                      <Badge variant="secondary" className="font-mono text-[10px]">
+                  <div key={idx} className="space-y-1 px-3.5 py-2.5 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <Link
+                        to={`/devices/${encodeURIComponent(c.srcIp)}`}
+                        className="truncate font-mono font-medium hover:underline"
+                      >
+                        {c.srcHostname || c.srcIp}:{c.srcPort}
+                      </Link>
+                      <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
                         {c.protocol}
                       </Badge>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      <Link to={`/devices/${encodeURIComponent(c.srcIp)}`} className="hover:underline">
-                        {c.srcHostname ? `${c.srcHostname}` : c.srcIp}
-                      </Link>
-                      <span className="text-muted-foreground">:{c.srcPort}</span>
-                    </TableCell>
-                    <TableCell className="font-mono text-xs">
-                      {c.dstHostname ? `${c.dstHostname} (${c.dstIp})` : c.dstIp}
-                      <span className="text-muted-foreground">:{c.dstPort}</span>
-                    </TableCell>
-                    <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
-                    <TableCell className="text-right font-mono text-xs">{formatBytes(c.bytesSent)}</TableCell>
-                    <TableCell className="text-right font-mono text-xs">{formatBytes(c.bytesRecv)}</TableCell>
-                  </TableRow>
+                    </div>
+                    <div className="truncate font-mono text-[11px] text-muted-foreground">
+                      → {c.dstHostname || c.dstIp}:{c.dstPort}
+                    </div>
+                    <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                      <span>{c.state || '--'}</span>
+                      <span>
+                        ↑ {formatBytes(c.bytesSent)} · ↓ {formatBytes(c.bytesRecv)}
+                      </span>
+                    </div>
+                  </div>
                 ))}
-                {filtered.length === 0 && (
-                  <TableRow>
-                    <TableCell colSpan={6} className="text-center text-sm text-muted-foreground py-10">
-                      {loading ? 'Loading connections…' : 'No connections found.'}
-                    </TableCell>
-                  </TableRow>
-                )}
-              </TableBody>
-            </Table>
-          </div>
+              </div>
+            </>
+          )}
         </CardContent>
       </Card>
     </div>

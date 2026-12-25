@@ -1,7 +1,19 @@
 import { useState, useEffect } from 'react'
-import { X, Check, Trash2, AlertCircle } from 'lucide-react'
-import { Button } from './ui/button'
-import { Input } from './ui/input'
+import { toast } from 'sonner'
+import { AlertCircle, Check, Trash2 } from 'lucide-react'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { Alert, AlertDescription } from '@/components/ui/alert'
+import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { rpcClient } from '@/lib/client'
 import type { ConfigDnsRecord } from '@/gen/lanpilot/v1/lanpilot_pb'
 
@@ -18,6 +30,7 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
   const [aliasesStr, setAliasesStr] = useState('')
   const [isSaving, setIsSaving] = useState(false)
   const [isDeleting, setIsDeleting] = useState(false)
+  const [confirmOpen, setConfirmOpen] = useState(false)
   const [error, setError] = useState<string | null>(null)
 
   const isEditing = Boolean(record?.name)
@@ -34,16 +47,15 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
       setAliasesStr('')
     }
     setError(null)
+    setConfirmOpen(false)
   }, [isOpen, record])
-
-  if (!isOpen) return null
 
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault()
     setError(null)
 
     if (!name.trim()) {
-      setError('Record hostname/name is required.')
+      setError('Record hostname is required.')
       return
     }
     if (!ip.trim()) {
@@ -66,6 +78,7 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
           aliases,
         },
       })
+      toast.success(`Saved DNS record "${name.trim().toLowerCase()}"`)
       onSaved()
       onClose()
     } catch (err: any) {
@@ -77,119 +90,124 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
 
   const handleDelete = async () => {
     if (!record?.name) return
-    if (!window.confirm(`Are you sure you want to delete DNS record "${record.name}"?`)) {
-      return
-    }
-
     setIsDeleting(true)
     try {
       await rpcClient.deleteConfigDnsRecord({ name: record.name })
+      toast.success(`Deleted DNS record "${record.name}"`)
+      setConfirmOpen(false)
       onSaved()
       onClose()
     } catch (err: any) {
       setError(err?.message || 'Failed to delete DNS record')
+      setConfirmOpen(false)
     } finally {
       setIsDeleting(false)
     }
   }
 
   return (
-    <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-black/60 backdrop-blur-xs animate-in fade-in duration-150">
-      <div
-        className="relative w-full max-w-md rounded-xl border bg-card p-6 shadow-xl text-card-foreground flex flex-col"
-        onClick={(e) => e.stopPropagation()}
-      >
-        <button
-          onClick={onClose}
-          className="absolute right-4 top-4 rounded-sm opacity-70 hover:opacity-100 transition-opacity"
-        >
-          <X className="h-4 w-4" />
-        </button>
+    <>
+      <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader>
+            <DialogTitle>{isEditing ? 'Edit DNS Record' : 'Add DNS Record'}</DialogTitle>
+            <DialogDescription>
+              Written to <code className="font-mono text-xs">devices.yaml</code> and reloaded into
+              dnsmasq immediately.
+            </DialogDescription>
+          </DialogHeader>
 
-        <div className="mb-4">
-          <h3 className="text-lg font-semibold tracking-tight">
-            {isEditing ? 'Edit DNS Record' : 'Add Static DNS Record'}
-          </h3>
-          <p className="text-xs text-muted-foreground mt-0.5">
-            Static records are written to <code className="bg-muted px-1 rounded text-foreground font-mono">devices.yaml</code> and reloaded into dnsmasq hosts immediately.
-          </p>
-        </div>
+          {error && (
+            <Alert variant="destructive">
+              <AlertCircle className="size-4" />
+              <AlertDescription>{error}</AlertDescription>
+            </Alert>
+          )}
 
-        {error && (
-          <div className="mb-4 flex items-center gap-2 rounded-md bg-destructive/10 p-3 text-xs text-destructive">
-            <AlertCircle className="h-4 w-4 shrink-0" />
-            <span>{error}</span>
-          </div>
-        )}
-
-        <form onSubmit={handleSave} className="space-y-4 text-sm">
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Host Name</label>
-            <Input
-              placeholder="e.g. photos, vaultwarden, nas"
-              value={name}
-              onChange={(e) => setName(e.target.value)}
-              disabled={isEditing}
-              className="font-mono text-xs"
-            />
-            {isEditing && (
-              <p className="text-[10px] text-muted-foreground mt-1">Host name is the unique key and cannot be renamed directly.</p>
-            )}
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Target IP Address</label>
-            <Input
-              placeholder="e.g. 10.100.1.200"
-              value={ip}
-              onChange={(e) => setIp(e.target.value)}
-              className="font-mono text-xs"
-            />
-          </div>
-
-          <div>
-            <label className="block text-xs font-medium text-foreground mb-1">Aliases / FQDNs</label>
-            <p className="text-[10px] text-muted-foreground mb-1.5">
-              Comma-separated alternative names for this IP. Names starting with <code className="font-mono">*.</code> are
-              rendered as wildcard <code className="font-mono">address=</code> entries matching the domain and all subdomains.
-            </p>
-            <Input
-              placeholder="photos.home.lan, *.home.bless.win"
-              value={aliasesStr}
-              onChange={(e) => setAliasesStr(e.target.value)}
-              className="font-mono text-xs"
-            />
-          </div>
-
-          <div className="flex items-center justify-between pt-4 border-t mt-6">
-            {isEditing ? (
-              <Button
-                type="button"
-                variant="destructive"
-                size="sm"
-                onClick={handleDelete}
-                disabled={isDeleting || isSaving}
-                className="gap-1.5"
-              >
-                <Trash2 className="w-3.5 h-3.5" />
-                <span>{isDeleting ? 'Deleting...' : 'Delete'}</span>
-              </Button>
-            ) : (
-              <div />
-            )}
-
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={isSaving}>
-                Cancel
-              </Button>
-              <Button type="submit" size="sm" disabled={isSaving || isDeleting} className="gap-1.5">
-                <Check className="w-3.5 h-3.5" />
-                <span>{isSaving ? 'Saving...' : 'Save Record'}</span>
-              </Button>
+          <form onSubmit={handleSave} className="space-y-4">
+            <div className="space-y-1.5">
+              <Label htmlFor="dns-name">Host Name</Label>
+              <Input
+                id="dns-name"
+                placeholder="e.g. photos, vaultwarden, nas"
+                value={name}
+                onChange={(e) => setName(e.target.value)}
+                disabled={isEditing}
+                className="font-mono text-xs"
+              />
+              {isEditing && (
+                <p className="text-[11px] text-muted-foreground">
+                  Host name is the unique key and cannot be renamed directly.
+                </p>
+              )}
             </div>
-          </div>
-        </form>
-      </div>
-    </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="dns-ip">Target IP Address</Label>
+              <Input
+                id="dns-ip"
+                placeholder="e.g. 10.100.1.200"
+                value={ip}
+                onChange={(e) => setIp(e.target.value)}
+                className="font-mono text-xs"
+              />
+            </div>
+
+            <div className="space-y-1.5">
+              <Label htmlFor="dns-aliases">Aliases / FQDNs</Label>
+              <Input
+                id="dns-aliases"
+                placeholder="photos.home.lan, *.home.example.com"
+                value={aliasesStr}
+                onChange={(e) => setAliasesStr(e.target.value)}
+                className="font-mono text-xs"
+              />
+              <p className="text-[11px] text-muted-foreground">
+                Comma-separated names. Entries starting with <code className="font-mono">*.</code>{' '}
+                render as dnsmasq wildcard <code className="font-mono">address=</code> entries.
+              </p>
+            </div>
+
+            <DialogFooter className="flex-row items-center justify-between sm:justify-between">
+              {isEditing ? (
+                <Button
+                  type="button"
+                  variant="destructive"
+                  size="sm"
+                  onClick={() => setConfirmOpen(true)}
+                  disabled={isDeleting || isSaving}
+                >
+                  <Trash2 className="size-3.5" />
+                  Delete
+                </Button>
+              ) : (
+                <div />
+              )}
+
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="outline" size="sm" onClick={onClose} disabled={isSaving}>
+                  Cancel
+                </Button>
+                <Button type="submit" size="sm" disabled={isSaving || isDeleting}>
+                  <Check className="size-3.5" />
+                  {isSaving ? 'Saving…' : 'Save Record'}
+                </Button>
+              </div>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      <ConfirmDialog
+        open={confirmOpen}
+        onOpenChange={setConfirmOpen}
+        title="Delete DNS record?"
+        description={`Remove "${record?.name}" from devices.yaml and reload dnsmasq?`}
+        confirmLabel="Delete"
+        destructive
+        loading={isDeleting}
+        onConfirm={handleDelete}
+      />
+    </>
   )
 }
