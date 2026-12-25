@@ -61,19 +61,20 @@ task web-build                      # builds web frontend and syncs to internal/
 ```
 cmd/lanpilot/                 # CLI entrypoint
 internal/
-  api/                        # Connect-RPC service implementation
-  lanpilot/                   # eBPF collector (C and Go), ARP discovery, DHCP leases, DDNS, internet reachability
-  networkmgr/                 # Device inventory, dnsmasq DHCP/hosts rendering, nftables sets, config watcher
-  tsdb/                       # Embedded SQLite time-series database & background sampler
-  web/                        # Embedded web SPA assets (dist/) and HTTP handler
+  api/                        # Connect-RPC service split by domain (auth, overview, devices, network, policy, ddns)
+  lanpilot/                   # eBPF collector (per-CPU LRU hash), ARP discovery, DHCP leases, DDNS, probes, sysinfo, tailscale, WoL
+  networkmgr/                 # Device inventory, validation, dnsmasq/nftables renderers, timeout-bounded reloads, watcher
+  tsdb/                       # Embedded SQLite store split by domain (samples, devices, outages, ddns, policies, retention) + sampler
+  web/                        # Embedded web SPA assets (dist/) and HTTP handler with security/cache headers
 proto/                        # Protobuf definitions
 gen/go/                       # Generated Go protobuf/Connect code (do not edit)
-web/                          # React SPA frontend (Vite, Tailwind, shadcn/ui, Connect-RPC)
+web/                          # React SPA frontend (Vite, Tailwind, shadcn/ui, Connect-RPC, TanStack Query)
   src/
     components/ui/            # shadcn/ui components (generated via shadcn CLI)
-    components/               # Domain-specific UI tabs and header
+    components/               # Domain-specific UI shell, modals, ErrorBoundary, InlineError
+    hooks/                    # TanStack Query hooks
     gen/                      # Generated TypeScript protobuf/Connect code (do not edit)
-    lib/                      # Connect-RPC client and utilities
+    lib/                      # Connect-RPC client, queryClient, helpers, formatters
 Taskfile.yaml                 # Task runner commands
 ```
 

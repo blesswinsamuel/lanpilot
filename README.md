@@ -10,7 +10,7 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design boundaries (what `lanpilot` ow
 - **Configurable `nftables` sets**: Generic tag/device → `nftables` set mappings defined in `devices.yaml`, deduplicated and applied atomically with dry-run validation (`nft -c -f`)
 - **Runtime overrides & schedules**: Temporary *Pause Internet* / *Allow Internet* overrides and recurring time-window schedules stored in SQLite (no churn in `devices.yaml`)
 - **DNS management**: Static and wildcard (`address=`) DNS records rendered into `dnsmasq` with `--test` validation and reload status reporting
-- **Traffic & connection visibility**: eBPF TC ingress/egress counters (`BPF_MAP_TYPE_LRU_HASH`, 16,384 entries) in SQLite TSDB, plus on-demand `/proc/net/nf_conntrack` active connections
+- **Traffic & connection visibility**: eBPF TC ingress/egress counters (`BPF_MAP_TYPE_LRU_PERCPU_HASH`, 16,384 entries per CPU) in SQLite TSDB (`WITHOUT ROWID` samples), plus on-demand `/proc/net/nf_conntrack` active connections
 - **Router health & Tailscale**: CPU load, memory, disk, temperature, uptime, interface link states, and read-only `tailscale status --json`
 - **Internet health**: ICMP, DNS, HTTP, and TCP reachability checks with latency, jitter, packet loss, and outage history
 - **Dynamic DNS & Wake-on-LAN**: WAN IP sync (Cloudflare, DuckDNS, generic HTTP) and UDP port 9 Wake-on-LAN magic packets
@@ -25,7 +25,12 @@ See [ARCHITECTURE.md](ARCHITECTURE.md) for design boundaries (what `lanpilot` ow
 
 ## Quick Start
 
+On a fresh clone, generate eBPF bindings and build the web UI once before running:
+
 ```bash
+task go-generate
+task web-build
+
 HOST=0.0.0.0 \
 PORT=9156 \
 LAN_SUBNET_CIDR=192.168.1.0/24 \
@@ -42,7 +47,10 @@ go run ./cmd/lanpilot lan
 | `PORT` | Bind port for the HTTP server | `9156` |
 | `AUTH_PASSWORD` | Enable simple password login for the UI and RPC API | empty (open) |
 | `AUTH_PASSWORD_FILE` | Path to a file containing the admin password (NixOS/agenix friendly) | empty |
-| `AUTH_SESSION_SECRET` | Optional HMAC secret for session cookies (random per boot if unset) | random |
+| `AUTH_SESSION_SECRET` | Optional HMAC secret for session cookies (min 16 bytes; random per boot if unset) | random |
+| `AUTH_SESSION_SECRET_FILE` | Path to a file containing the HMAC session secret | empty |
+| `AUTH_API_TOKEN` | Optional dedicated Bearer token for non-browser API clients | empty |
+| `AUTH_API_TOKEN_FILE` | Path to a file containing the Bearer API token | empty |
 | `CORS_ALLOWED_ORIGINS` | Comma-separated allowed CORS origins (same-origin only when empty) | empty |
 | `INTERNET_CHECK_TARGETS` | Comma-separated probes (`icmp:`, `dns:`, `http:`, `tcp:`) | defaults |
 | `INTERNET_CHECK_INTERVAL` | Interval between internet reachability checks | `15s` |
@@ -60,7 +68,15 @@ go run ./cmd/lanpilot lan
 | `DDNS_PROVIDER` | DDNS provider: `cloudflare`, `duckdns`, or `generic` | empty |
 | `DDNS_DOMAINS` | Comma-separated domains to update | empty |
 | `DDNS_CHECK_INTERVAL` | WAN IP check interval | `5m` |
-| `DDNS_IP_SOURCE` | WAN IP detection source | auto |
+| `DDNS_IP_SOURCE` | WAN IP detection source (`external` or `interface:<iface>`) | `external` |
+| `DDNS_IPV4` | Sync IPv4 `A` records | `true` |
+| `DDNS_IPV6` | Sync IPv6 `AAAA` records | `false` |
+| `CLOUDFLARE_API_TOKEN` / `CLOUDFLARE_API_TOKEN_FILE` | Cloudflare API token (DNS edit permission) | empty |
+| `CLOUDFLARE_ZONE_ID` | Optional fixed Cloudflare zone ID | auto-detected |
+| `CLOUDFLARE_PROXIED` | Proxy records through Cloudflare | `false` |
+| `DUCKDNS_TOKEN` / `DUCKDNS_TOKEN_FILE` | DuckDNS token | empty |
+| `DDNS_UPDATE_URL` | Generic HTTP URL template (`{domain}`, `{ipv4}`, `{ipv6}`, `{ip}`) | empty |
+| `DDNS_HTTP_METHOD` | Generic HTTP method (`GET`, `POST`, or `PUT`) | `GET` |
 
 ## Development
 

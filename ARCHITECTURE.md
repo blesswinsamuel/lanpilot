@@ -9,7 +9,7 @@
    - Surfaces new/unconfigured devices in the UI so they can be promoted to static reservations or paused.
    - `devices.yaml` is **UI-owned and editable externally** (watched with `fsnotify`), making it easy to version control in git.
 2. **Observability**
-   - eBPF TC ingress/egress counters (`BPF_MAP_TYPE_LRU_HASH`, 16,384 entries per direction) sampled into an embedded SQLite TSDB (7-day retention).
+   - eBPF TC ingress/egress counters (`BPF_MAP_TYPE_LRU_PERCPU_HASH`, 16,384 entries per CPU) sampled into an embedded SQLite TSDB (`WITHOUT ROWID` samples, 7-day retention with chunked cleanup and orphan series pruning).
    - On-demand active connection inspection via `/proc/net/nf_conntrack` (never persisted to SQLite).
    - Lightweight router system health (CPU load, memory, disk free, max thermal zone, uptime, interface link states).
    - Internet reachability probes (ICMP, DNS, HTTP, TCP) with latency, jitter, packet loss, and outage history.
