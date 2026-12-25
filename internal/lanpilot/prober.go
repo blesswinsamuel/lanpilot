@@ -155,10 +155,11 @@ func probeICMP(ctx context.Context, host string, timeout time.Duration) ProbeRes
 	pid := os.Getpid() & 0xffff
 	id := uint16(pid ^ int(rand.Int32()&0xffff))
 
+probeLoop:
 	for seq := uint16(1); seq <= count; seq++ {
 		select {
 		case <-ctx.Done():
-			break
+			break probeLoop
 		default:
 		}
 
@@ -190,11 +191,7 @@ func probeICMP(ctx context.Context, host string, timeout time.Duration) ProbeRes
 			rtt := time.Since(t0)
 
 			// ICMP packet could start after IPv4 header or directly depending on socket type.
-			icmpPkt := replyBuf[:n]
-			if n >= 20 && icmpPkt[0] == 0x45 {
-				// Has 20-byte IP header
-				icmpPkt = icmpPkt[20:]
-			}
+			icmpPkt := stripIPv4Header(replyBuf[:n])
 			if len(icmpPkt) < 8 {
 				continue
 			}
@@ -494,10 +491,11 @@ func PingHost(ctx context.Context, host string, count int, timeout time.Duration
 	pid := os.Getpid() & 0xffff
 	id := uint16(pid ^ int(rand.Int32()&0xffff))
 
+pingLoop:
 	for seq := uint16(1); seq <= uint16(count); seq++ {
 		select {
 		case <-ctx.Done():
-			break
+			break pingLoop
 		default:
 		}
 
@@ -530,10 +528,7 @@ func PingHost(ctx context.Context, host string, count int, timeout time.Duration
 			}
 			rtt := time.Since(t0)
 
-			icmpPkt := replyBuf[:n]
-			if n >= 20 && icmpPkt[0] == 0x45 {
-				icmpPkt = icmpPkt[20:]
-			}
+			icmpPkt := stripIPv4Header(replyBuf[:n])
 			if len(icmpPkt) < 8 {
 				continue
 			}
@@ -599,5 +594,15 @@ func PingHost(ctx context.Context, host string, count int, timeout time.Duration
 		Jitter:           jitter,
 		RoundTripTimesMS: rttsMS,
 	}
+}
+
+func stripIPv4Header(pkt []byte) []byte {
+	if len(pkt) >= 20 && (pkt[0]>>4) == 4 {
+		ihl := int(pkt[0]&0x0f) * 4
+		if ihl >= 20 && len(pkt) >= ihl {
+			return pkt[ihl:]
+		}
+	}
+	return pkt
 }
 

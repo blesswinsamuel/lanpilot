@@ -61,7 +61,25 @@ func parseDurationWithDefault(raw string, fallback time.Duration) (time.Duration
 	if err != nil {
 		return 0, err
 	}
+	if duration <= 0 {
+		return 0, fmt.Errorf("duration must be positive, got %v", duration)
+	}
 	return duration, nil
+}
+
+func envOrFile(envName, fileEnvName string) (string, error) {
+	if v := strings.TrimSpace(os.Getenv(envName)); v != "" {
+		return v, nil
+	}
+	path := strings.TrimSpace(os.Getenv(fileEnvName))
+	if path == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(path)
+	if err != nil {
+		return "", fmt.Errorf("read %s %q: %w", fileEnvName, path, err)
+	}
+	return strings.TrimSpace(string(data)), nil
 }
 
 func parseBoolWithDefault(raw string, fallback bool) bool {
@@ -112,7 +130,11 @@ func setupDDNS(ctx context.Context, tsdbDB *tsdb.DB) *ddns.Manager {
 	var provider ddns.Provider
 	switch providerName {
 	case "cloudflare":
-		token := os.Getenv("CLOUDFLARE_API_TOKEN")
+		token, err := envOrFile("CLOUDFLARE_API_TOKEN", "CLOUDFLARE_API_TOKEN_FILE")
+		if err != nil {
+			log.Printf("warn: %v", err)
+			break
+		}
 		zoneID := os.Getenv("CLOUDFLARE_ZONE_ID")
 		proxied := parseBoolWithDefault(os.Getenv("CLOUDFLARE_PROXIED"), false)
 		cfProvider, err := ddns.NewCloudflareProvider(ddns.CloudflareConfig{
@@ -126,7 +148,11 @@ func setupDDNS(ctx context.Context, tsdbDB *tsdb.DB) *ddns.Manager {
 			provider = cfProvider
 		}
 	case "duckdns":
-		token := os.Getenv("DUCKDNS_TOKEN")
+		token, err := envOrFile("DUCKDNS_TOKEN", "DUCKDNS_TOKEN_FILE")
+		if err != nil {
+			log.Printf("warn: %v", err)
+			break
+		}
 		duckProvider, err := ddns.NewDuckDNSProvider(ddns.DuckDNSConfig{
 			Token: token,
 		})
@@ -192,42 +218,44 @@ func main() {
 		log.Fatalf("invalid INTERNET_CHECK_INTERVAL: %v", err)
 	}
 
-	lanSubnetIP, lanSubnetMask, err := parseLANSubnet(os.Getenv("LAN_SUBNET_CIDR"))
+	lanSubnetCIDR := strings.TrimSpace(os.Getenv("LAN_SUBNET_CIDR"))
+	if lanSubnetCIDR == "" {
+		lanSubnetCIDR = defaultLANSubnetCIDR
+	}
+	lanSubnetIP, lanSubnetMask, err := parseLANSubnet(lanSubnetCIDR)
 	if err != nil {
 		log.Fatalf("invalid LAN_SUBNET_CIDR: %v", err)
 	}
 
-	ebpfFirewallCollector := lanpilot.NewEbpfCollector()
-	ebpfFirewallCollector.SetLANSubnet(lanSubnetIP, lanSubnetMask)
-	if err := ebpfFirewallCollector.Load(); err != nil {
-		log.Fatalf("could not load ebpfFirewall: %s", err)
+	ebpfCollector := lanpilot.NewEbpfCollector()
+	ebpfCollector.SetLANSubnet(lanSubnetIP, lanSubnetMask)
+	if err := ebpfCollector.Load(); err != nil {
+		log.Fatalf("could not load ebpf collector: %s", err)
 	}
-	defer ebpfFirewallCollector.Close()
-	if err := ebpfFirewallCollector.Attach(iface); err != nil {
-		log.Fatalf("could not attach ebpfFirewall to iface %q: %s", iface.Name, err)
+	defer ebpfCollector.Close()
+	if err := ebpfCollector.Attach(iface); err != nil {
+		log.Fatalf("could not attach ebpf collector to iface %q: %s", iface.Name, err)
 	}
 
-	log.Printf("Attached program to iface %q (index %d)", iface.Name, iface.Index)
+	log.Printf("Attached eBPF collector to iface %q (index %d)", iface.Name, iface.Index)
 	log.Printf("Press Ctrl-C to exit and remove the program")
 
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
 	defer stop()
 
 	// Initialize SQLite TSDB
-	dbPath := os.Getenv("DB_PATH")
+	dbPath := strings.TrimSpace(os.Getenv("DB_PATH"))
 	if dbPath == "" {
 		dbPath = "/var/lib/lanpilot/lanpilot.db"
 	}
-	if err := os.MkdirAll(filepath.Dir(dbPath), 0755); err != nil {
-		dbPath = "./lanpilot.db"
+	if dbPath != ":memory:" {
+		if err := os.MkdirAll(filepath.Dir(dbPath), 0750); err != nil {
+			log.Fatalf("failed to create DB directory %s: %v", filepath.Dir(dbPath), err)
+		}
 	}
 	tsdbDB, err := tsdb.Open(dbPath)
 	if err != nil {
-		log.Printf("warn: failed to open TSDB at %s, falling back to in-memory: %v", dbPath, err)
-		tsdbDB, err = tsdb.Open(":memory:")
-		if err != nil {
-			log.Fatalf("failed to open in-memory TSDB: %v", err)
-		}
+		log.Fatalf("failed to open TSDB at %s: %v", dbPath, err)
 	}
 	defer tsdbDB.Close()
 	tsdbDB.StartRetentionWorker(ctx, 1*time.Hour, 7*24*time.Hour)
@@ -244,7 +272,9 @@ func main() {
 				Value:     s.Value,
 			}
 		}
-		_ = tsdbDB.InsertSamples(dbSamples)
+		if err := tsdbDB.InsertSamples(dbSamples); err != nil {
+			log.Printf("warn: failed to insert internet check samples: %v", err)
+		}
 	})
 
 	go internetChecker.Start(ctx)
@@ -254,7 +284,7 @@ func main() {
 		log.Fatalf("invalid SAMPLE_INTERVAL: %v", err)
 	}
 
-	sampler := tsdb.NewSampler(tsdbDB, ebpfFirewallCollector, arpCollector, internetChecker, sampleInterval)
+	sampler := tsdb.NewSampler(tsdbDB, ebpfCollector, arpCollector, internetChecker, sampleInterval)
 	sampler.Start(ctx)
 
 	dhcpReader := lanpilot.NewDHCPLeaseReader(os.Getenv("DHCP_LEASES_FILE"))
@@ -270,16 +300,12 @@ func main() {
 	})
 	if err != nil {
 		log.Printf("warn: failed to initialize network manager: %v", err)
-	} else {
-		if err := networkMgr.StartWatcher(ctx); err != nil {
-			log.Printf("warn: failed to start config file watcher: %v", err)
-		}
 	}
 
 	routerService := api.NewLanpilotService(
 		iface.Name,
-		os.Getenv("LAN_SUBNET_CIDR"),
-		ebpfFirewallCollector,
+		lanSubnetCIDR,
+		ebpfCollector,
 		arpCollector,
 		internetChecker,
 		tsdbDB,
@@ -290,13 +316,22 @@ func main() {
 	)
 	routerService.SetDBPath(dbPath)
 
+	sessionSecret, err := envOrFile("AUTH_SESSION_SECRET", "AUTH_SESSION_SECRET_FILE")
+	if err != nil {
+		log.Fatalf("invalid auth session secret: %v", err)
+	}
 	authMgr, err := api.NewAuthManager(
 		os.Getenv("AUTH_PASSWORD"),
 		os.Getenv("AUTH_PASSWORD_FILE"),
-		[]byte(os.Getenv("AUTH_SESSION_SECRET")),
+		[]byte(sessionSecret),
 	)
 	if err != nil {
 		log.Fatalf("invalid auth configuration: %v", err)
+	}
+	if apiToken, err := envOrFile("AUTH_API_TOKEN", "AUTH_API_TOKEN_FILE"); err != nil {
+		log.Fatalf("invalid AUTH_API_TOKEN: %v", err)
+	} else if apiToken != "" {
+		authMgr.SetAPIToken(apiToken)
 	}
 	if authMgr.Enabled() {
 		log.Printf("Password authentication enabled")
@@ -305,12 +340,16 @@ func main() {
 	}
 	routerService.SetAuthManager(authMgr)
 
+	// Register overrides provider BEFORE starting the config watcher so early reloads never drop overrides.
 	if networkMgr != nil {
 		networkMgr.SetOverridesProvider(func(devices []networkmgr.Device) []networkmgr.TagOverride {
 			return routerService.ComputeRuntimeTagOverridesForDevices(time.Now(), devices)
 		})
 		if err := networkMgr.ApplyRuntimeChanges(); err != nil {
 			log.Printf("warn: initial runtime policy apply failed: %v", err)
+		}
+		if err := networkMgr.StartWatcher(ctx); err != nil {
+			log.Printf("warn: failed to start config file watcher: %v", err)
 		}
 	}
 	go routerService.StartPolicyLoop(ctx)
@@ -369,11 +408,13 @@ func main() {
 		Addr:              net.JoinHostPort(host, port),
 		Handler:           corsHandler.Handler(mux),
 		ReadHeaderTimeout: 5 * time.Second,
+		IdleTimeout:       120 * time.Second,
+		MaxHeaderBytes:    1 << 20,
 	}
 
 	serverErrCh := make(chan error, 1)
 	go func() {
-		log.Printf("Serving metrics on %s", server.Addr)
+		log.Printf("Serving lanpilot on %s", server.Addr)
 		if err := server.ListenAndServe(); err != nil && !errors.Is(err, http.ErrServerClosed) {
 			serverErrCh <- err
 		}
@@ -383,7 +424,8 @@ func main() {
 	case <-ctx.Done():
 		log.Print("Received signal, shutting down")
 	case err := <-serverErrCh:
-		log.Fatalf("metrics server failed: %v", err)
+		log.Printf("server failed: %v", err)
+		stop()
 	}
 
 	shutdownCtx, cancel := context.WithTimeout(context.Background(), 5*time.Second)

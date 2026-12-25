@@ -3,6 +3,8 @@ package api
 import (
 	"context"
 	"errors"
+	"fmt"
+	"net"
 	"sort"
 	"strings"
 	"time"
@@ -107,7 +109,10 @@ func (s *LanpilotService) GetOverview(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetOverviewRequest],
 ) (*connect.Response[lanpilotv1.GetOverviewResponse], error) {
-	rates := s.sampler.GetLiveRates()
+	rates := tsdb.LiveRates{}
+	if s.sampler != nil {
+		rates = s.sampler.GetLiveRates()
+	}
 	total, wan, lan := liveRatesToTraffic(rates)
 
 	from := req.Msg.FromUnix
@@ -119,13 +124,15 @@ func (s *LanpilotService) GetOverview(
 		from = to - 86400
 	}
 
-	if ovUsage, err := s.tsdbDB.GetOverviewUsageByPeriod(from, to); err == nil && ovUsage != nil {
-		total.DownloadBytes = ovUsage.TotalDownloadBytes
-		total.UploadBytes = ovUsage.TotalUploadBytes
-		wan.DownloadBytes = ovUsage.WanDownloadBytes
-		wan.UploadBytes = ovUsage.WanUploadBytes
-		lan.DownloadBytes = ovUsage.LanDownloadBytes
-		lan.UploadBytes = ovUsage.LanUploadBytes
+	if s.tsdbDB != nil {
+		if ovUsage, err := s.tsdbDB.GetOverviewUsageByPeriod(from, to); err == nil && ovUsage != nil {
+			total.DownloadBytes = ovUsage.TotalDownloadBytes
+			total.UploadBytes = ovUsage.TotalUploadBytes
+			wan.DownloadBytes = ovUsage.WanDownloadBytes
+			wan.UploadBytes = ovUsage.WanUploadBytes
+			lan.DownloadBytes = ovUsage.LanDownloadBytes
+			lan.UploadBytes = ovUsage.LanUploadBytes
+		}
 	}
 
 	res := &lanpilotv1.GetOverviewResponse{
@@ -194,7 +201,10 @@ func (s *LanpilotService) ListDevices(
 	if from <= 0 {
 		from = to - 86400
 	}
-	periodUsage, _ := s.tsdbDB.GetDeviceUsageByPeriod(from, to)
+	var periodUsage map[string]*tsdb.DevicePeriodUsage
+	if s.tsdbDB != nil {
+		periodUsage, _ = s.tsdbDB.GetDeviceUsageByPeriod(from, to)
+	}
 
 	var configDevices []networkmgr.Device
 	if s.networkMgr != nil {
@@ -561,9 +571,15 @@ func (s *LanpilotService) GetInternetHealth(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetInternetHealthRequest],
 ) (*connect.Response[lanpilotv1.GetInternetHealthResponse], error) {
+	if s.internetChecker == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("internet health checker not configured"))
+	}
 	health := s.internetChecker.GetOverallHealth()
 	rawResults := s.internetChecker.GetTargetResults()
-	persistedOutages, _ := s.tsdbDB.GetRecentOutages(25)
+	var persistedOutages []tsdb.OutageRecord
+	if s.tsdbDB != nil {
+		persistedOutages, _ = s.tsdbDB.GetRecentOutages(25)
+	}
 
 	targets := make([]*lanpilotv1.TargetHealth, 0, len(rawResults))
 	for _, r := range rawResults {
@@ -615,9 +631,15 @@ func (s *LanpilotService) StreamLiveStats(
 	req *connect.Request[lanpilotv1.StreamLiveStatsRequest],
 	stream *connect.ServerStream[lanpilotv1.LiveStatsResponse],
 ) error {
+	if s.sampler == nil {
+		return connect.NewError(connect.CodeUnavailable, fmt.Errorf("stats sampler not configured"))
+	}
 	interval := time.Duration(req.Msg.IntervalSeconds) * time.Second
 	if interval < 500*time.Millisecond {
 		interval = 1 * time.Second
+	}
+	if interval > 60*time.Second {
+		interval = 60 * time.Second
 	}
 
 	ticker := time.NewTicker(interval)
@@ -661,6 +683,12 @@ func (s *LanpilotService) QueryTimeSeries(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.QueryTimeSeriesRequest],
 ) (*connect.Response[lanpilotv1.QueryTimeSeriesResponse], error) {
+	if s.tsdbDB == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, fmt.Errorf("time-series database not configured"))
+	}
+	if len(req.Msg.Queries) > 50 {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("too many queries (max 50)"))
+	}
 	from := time.Unix(req.Msg.FromUnix, 0)
 	to := time.Unix(req.Msg.ToUnix, 0)
 	if req.Msg.ToUnix <= 0 {
@@ -708,10 +736,16 @@ func (s *LanpilotService) PingDevice(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.PingDeviceRequest],
 ) (*connect.Response[lanpilotv1.PingDeviceResponse], error) {
-	ip := req.Msg.IpAddr
+	ip := strings.TrimSpace(req.Msg.IpAddr)
+	if net.ParseIP(ip) == nil {
+		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("invalid IP address %q", ip))
+	}
 	count := int(req.Msg.PacketCount)
 	if count <= 0 {
 		count = 4
+	}
+	if count > 20 {
+		count = 20
 	}
 
 	stats := lanpilot.PingHost(ctx, ip, count, 2*time.Second)
@@ -741,13 +775,15 @@ func (s *LanpilotService) WakeOnLan(
 
 	// If MAC is empty but IP is provided, look up MAC from ARP/TSDB/DHCP
 	if mac == "" && ip != "" {
-		for _, dev := range s.arpCollector.GetDevices() {
-			if dev.IPAddr == ip && dev.HWAddr != "" && dev.HWAddr != "00:00:00:00:00:00" {
-				mac = dev.HWAddr
-				if iface == "" && dev.Device != "" {
-					iface = dev.Device
+		if s.arpCollector != nil {
+			for _, dev := range s.arpCollector.GetDevices() {
+				if dev.IPAddr == ip && dev.HWAddr != "" && dev.HWAddr != "00:00:00:00:00:00" {
+					mac = dev.HWAddr
+					if iface == "" && dev.Device != "" {
+						iface = dev.Device
+					}
+					break
 				}
-				break
 			}
 		}
 		if mac == "" && s.dhcpReader != nil {
@@ -756,7 +792,7 @@ func (s *LanpilotService) WakeOnLan(
 				mac = lease.MACAddr
 			}
 		}
-		if mac == "" {
+		if mac == "" && s.tsdbDB != nil {
 			persisted, _ := s.tsdbDB.GetPersistedDevices()
 			for _, pd := range persisted {
 				if pd.IPAddr == ip && pd.HWAddr != "" && pd.HWAddr != "00:00:00:00:00:00" {
@@ -772,7 +808,7 @@ func (s *LanpilotService) WakeOnLan(
 
 	// If interface is empty, try to resolve from device info or router default interface
 	if iface == "" {
-		if mac != "" {
+		if mac != "" && s.arpCollector != nil {
 			for _, dev := range s.arpCollector.GetDevices() {
 				if strings.EqualFold(dev.HWAddr, mac) && dev.Device != "" {
 					iface = dev.Device

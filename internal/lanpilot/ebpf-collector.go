@@ -69,14 +69,16 @@ func (collector *EbpfCollector) GetFlowStats() []FlowStat {
 				srcIP = "ipv6"
 				dstIP = "ipv6"
 			} else {
-				srcIP = int2ip4(key.Srcip).String()
-				dstIP = int2ip4(key.Dstip).String()
-			}
-			if key.Srcip == 0 {
-				srcIP = "internet"
-			}
-			if key.Dstip == 0 {
-				dstIP = "internet"
+				if key.Srcip == 0 {
+					srcIP = "internet"
+				} else {
+					srcIP = int2ip4(key.Srcip).String()
+				}
+				if key.Dstip == 0 {
+					dstIP = "internet"
+				} else {
+					dstIP = int2ip4(key.Dstip).String()
+				}
 			}
 			ethProto := layers.EthernetType(key.EthProto).String()
 			ipProto := layers.IPProtocol(key.IpProto).String()

@@ -5,6 +5,7 @@ import (
 	"errors"
 	"fmt"
 	"log"
+	"net"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -122,7 +123,7 @@ func (s *LanpilotService) ComputeRuntimeTagOverridesForDevices(now time.Time, co
 					}
 				}
 				if !matched {
-					if strings.Contains(tv, ":") {
+					if _, err := net.ParseMAC(tv); err == nil {
 						out = append(out, networkmgr.TagOverride{MAC: tv, Tag: sched.Tag, Action: sched.Action})
 					} else {
 						out = append(out, networkmgr.TagOverride{IP: tv, Tag: sched.Tag, Action: sched.Action})
@@ -272,7 +273,12 @@ func (s *LanpilotService) GetSystemHealth(
 	if s.networkMgr != nil {
 		reloadProto = reloadStatusToProto(s.networkMgr.GetReloadStatus())
 	} else {
-		reloadProto = &lanpilotv1.ReloadStatus{DnsmasqOk: true, NftablesOk: true}
+		reloadProto = &lanpilotv1.ReloadStatus{
+			DnsmasqOk:    false,
+			DnsmasqError: "network manager unavailable",
+			NftablesOk:   false,
+			NftablesError: "network manager unavailable",
+		}
 	}
 
 	// Count unknown online/recent devices and active overrides
