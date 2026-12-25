@@ -5,7 +5,13 @@ Read this before making changes.
 
 ## What this project is
 
-`lanpilot` is a lightweight LAN control plane and observability daemon for Linux routers and gateways. It manages DHCP and DNS (dnsmasq) from a device inventory, performs dynamic DNS updates (Cloudflare/DuckDNS/generic HTTP), provides Wake-on-LAN, and renders managed nftables sets. For observability it collects eBPF traffic counters at TC ingress/egress, does ARP-based device discovery with DHCP lease resolution, and runs TCP internet reachability checks. It exposes Prometheus metrics, runs a Connect-RPC service with an embedded SQLite time-series database, and embeds a web dashboard SPA.
+`lanpilot` is a lightweight LAN control plane and observability daemon for Linux routers and gateways. It manages DHCP and DNS (`dnsmasq`) from `devices.yaml`, populates configurable `nftables` sets with runtime overrides and schedules stored in SQLite, performs dynamic DNS updates (Cloudflare/DuckDNS/generic HTTP), provides Wake-on-LAN (UDP port 9), and exposes on-demand conntrack, Tailscale status, and router system health. For observability it collects eBPF traffic counters (`BPF_MAP_TYPE_LRU_HASH`) at TC ingress/egress, does ARP-based device discovery with `dnsmasq` DHCP lease resolution, and runs ICMP/DNS/HTTP/TCP internet reachability checks. It runs a Connect-RPC service (with optional password session auth) backed by an embedded SQLite database and serves an embedded React SPA.
+
+See [ARCHITECTURE.md](ARCHITECTURE.md) for scope and design boundaries:
+- Keep raw `nftables` firewall rules declarative in git/NixOS; `lanpilot` only manages set membership (`nftables_sets` + SQLite overrides/schedules).
+- Delegate DNS adblocking/filtering to AdGuard Home or Blocky instead of building a sinkhole inside `lanpilot`.
+- `devices.yaml` is UI-owned and externally editable; runtime overrides, schedules, and audit logs live in SQLite.
+- Prometheus metrics and Kea DHCP lease parsing have been intentionally removed.
 
 ## Essential Commands
 
