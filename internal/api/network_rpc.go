@@ -8,8 +8,8 @@ import (
 	"connectrpc.com/connect"
 	lanpilotv1 "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1"
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
+	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/oui"
 	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
-	"github.com/endobit/oui"
 )
 
 func (s *LanpilotService) ListDhcpLeases(

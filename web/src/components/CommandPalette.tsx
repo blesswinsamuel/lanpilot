@@ -77,17 +77,6 @@ export function CommandPalette({
     return matches.slice(0, 60)
   }, [devices, query])
 
-  useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        onOpenChange(!open)
-      }
-    }
-    window.addEventListener('keydown', onKeyDown)
-    return () => window.removeEventListener('keydown', onKeyDown)
-  }, [open, onOpenChange])
-
   const run = (fn: () => void) => {
     onOpenChange(false)
     fn()

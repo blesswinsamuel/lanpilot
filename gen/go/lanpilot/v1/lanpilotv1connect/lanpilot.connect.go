@@ -46,6 +46,9 @@ const (
 	// LanpilotServiceListDevicesProcedure is the fully-qualified name of the LanpilotService's
 	// ListDevices RPC.
 	LanpilotServiceListDevicesProcedure = "/lanpilot.v1.LanpilotService/ListDevices"
+	// LanpilotServiceGetDeviceProcedure is the fully-qualified name of the LanpilotService's GetDevice
+	// RPC.
+	LanpilotServiceGetDeviceProcedure = "/lanpilot.v1.LanpilotService/GetDevice"
 	// LanpilotServiceGetInternetHealthProcedure is the fully-qualified name of the LanpilotService's
 	// GetInternetHealth RPC.
 	LanpilotServiceGetInternetHealthProcedure = "/lanpilot.v1.LanpilotService/GetInternetHealth"
@@ -134,8 +137,10 @@ type LanpilotServiceClient interface {
 	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 	// Get overview status, summary counters, and current bandwidth rates.
 	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
-	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
+	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and summary traffic stats.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
+	// Get full details for a single device (including protocol and peer breakdowns).
+	GetDevice(context.Context, *connect.Request[v1.GetDeviceRequest]) (*connect.Response[v1.GetDeviceResponse], error)
 	// Get internet connectivity targets, status, and latency diagnostics.
 	GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error)
 	// Get lightweight router system health, interface states, and config reload status.
@@ -225,6 +230,12 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			httpClient,
 			baseURL+LanpilotServiceListDevicesProcedure,
 			connect.WithSchema(lanpilotServiceMethods.ByName("ListDevices")),
+			connect.WithClientOptions(opts...),
+		),
+		getDevice: connect.NewClient[v1.GetDeviceRequest, v1.GetDeviceResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetDeviceProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetDevice")),
 			connect.WithClientOptions(opts...),
 		),
 		getInternetHealth: connect.NewClient[v1.GetInternetHealthRequest, v1.GetInternetHealthResponse](
@@ -393,6 +404,7 @@ type lanpilotServiceClient struct {
 	logout                *connect.Client[v1.LogoutRequest, v1.LogoutResponse]
 	getOverview           *connect.Client[v1.GetOverviewRequest, v1.GetOverviewResponse]
 	listDevices           *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
+	getDevice             *connect.Client[v1.GetDeviceRequest, v1.GetDeviceResponse]
 	getInternetHealth     *connect.Client[v1.GetInternetHealthRequest, v1.GetInternetHealthResponse]
 	getSystemHealth       *connect.Client[v1.GetSystemHealthRequest, v1.GetSystemHealthResponse]
 	reloadConfig          *connect.Client[v1.ReloadConfigRequest, v1.ReloadConfigResponse]
@@ -444,6 +456,11 @@ func (c *lanpilotServiceClient) GetOverview(ctx context.Context, req *connect.Re
 // ListDevices calls lanpilot.v1.LanpilotService.ListDevices.
 func (c *lanpilotServiceClient) ListDevices(ctx context.Context, req *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error) {
 	return c.listDevices.CallUnary(ctx, req)
+}
+
+// GetDevice calls lanpilot.v1.LanpilotService.GetDevice.
+func (c *lanpilotServiceClient) GetDevice(ctx context.Context, req *connect.Request[v1.GetDeviceRequest]) (*connect.Response[v1.GetDeviceResponse], error) {
+	return c.getDevice.CallUnary(ctx, req)
 }
 
 // GetInternetHealth calls lanpilot.v1.LanpilotService.GetInternetHealth.
@@ -584,8 +601,10 @@ type LanpilotServiceHandler interface {
 	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 	// Get overview status, summary counters, and current bandwidth rates.
 	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
-	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
+	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and summary traffic stats.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
+	// Get full details for a single device (including protocol and peer breakdowns).
+	GetDevice(context.Context, *connect.Request[v1.GetDeviceRequest]) (*connect.Response[v1.GetDeviceResponse], error)
 	// Get internet connectivity targets, status, and latency diagnostics.
 	GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error)
 	// Get lightweight router system health, interface states, and config reload status.
@@ -671,6 +690,12 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 		LanpilotServiceListDevicesProcedure,
 		svc.ListDevices,
 		connect.WithSchema(lanpilotServiceMethods.ByName("ListDevices")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceGetDeviceHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetDeviceProcedure,
+		svc.GetDevice,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetDevice")),
 		connect.WithHandlerOptions(opts...),
 	)
 	lanpilotServiceGetInternetHealthHandler := connect.NewUnaryHandler(
@@ -841,6 +866,8 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 			lanpilotServiceGetOverviewHandler.ServeHTTP(w, r)
 		case LanpilotServiceListDevicesProcedure:
 			lanpilotServiceListDevicesHandler.ServeHTTP(w, r)
+		case LanpilotServiceGetDeviceProcedure:
+			lanpilotServiceGetDeviceHandler.ServeHTTP(w, r)
 		case LanpilotServiceGetInternetHealthProcedure:
 			lanpilotServiceGetInternetHealthHandler.ServeHTTP(w, r)
 		case LanpilotServiceGetSystemHealthProcedure:
@@ -920,6 +947,10 @@ func (UnimplementedLanpilotServiceHandler) GetOverview(context.Context, *connect
 
 func (UnimplementedLanpilotServiceHandler) ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListDevices is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) GetDevice(context.Context, *connect.Request[v1.GetDeviceRequest]) (*connect.Response[v1.GetDeviceResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetDevice is not implemented"))
 }
 
 func (UnimplementedLanpilotServiceHandler) GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error) {

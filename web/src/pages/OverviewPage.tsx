@@ -1,6 +1,6 @@
 import { useState, useMemo } from 'react'
 import { Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import {
   Activity,
   AlertCircle,
@@ -106,6 +106,7 @@ export function OverviewPage() {
       }
       return Array.from(map.entries()).sort(([a], [b]) => a - b).map(([, v]) => v)
     },
+    placeholderData: keepPreviousData,
     refetchInterval: POLL_INTERVAL_MS,
   })
   const chartData = seriesQuery.data ?? []

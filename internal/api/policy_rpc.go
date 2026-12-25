@@ -69,71 +69,139 @@ func (s *LanpilotService) ComputeRuntimeTagOverridesForDevices(now time.Time, co
 	if s.tsdbDB == nil {
 		return nil
 	}
+	schedules, _ := s.tsdbDB.ListSchedules()
+	overrides, _ := s.tsdbDB.ListActiveOverrides(now)
+	return ComputeRuntimeTagOverridesWith(now, configDevs, schedules, overrides)
+}
+
+// ComputeRuntimeTagOverridesWith combines pre-fetched schedules and active overrides
+// against the supplied device snapshot.
+func ComputeRuntimeTagOverridesWith(
+	now time.Time,
+	configDevs []networkmgr.Device,
+	schedules []tsdb.TagSchedule,
+	overrides []tsdb.DeviceOverride,
+) []networkmgr.TagOverride {
 	var out []networkmgr.TagOverride
 
-	if schedules, err := s.tsdbDB.ListSchedules(); err == nil {
-		for _, sched := range schedules {
-			if !sched.IsActiveAt(now) {
-				continue
+	for _, sched := range schedules {
+		if !sched.IsActiveAt(now) {
+			continue
+		}
+		if sched.TargetType == "device" {
+			tv := strings.ToLower(strings.TrimSpace(sched.TargetValue))
+			matched := false
+			for _, d := range configDevs {
+				if strings.ToLower(d.ID) == tv || strings.ToLower(d.MAC) == tv || d.IP == tv {
+					out = append(out, networkmgr.TagOverride{MAC: d.MAC, IP: d.IP, Tag: sched.Tag, Action: sched.Action})
+					matched = true
+				}
 			}
-			if sched.TargetType == "device" {
-				tv := strings.ToLower(strings.TrimSpace(sched.TargetValue))
-				matched := false
-				for _, d := range configDevs {
-					if strings.ToLower(d.ID) == tv || strings.ToLower(d.MAC) == tv || d.IP == tv {
+			if !matched {
+				if _, err := net.ParseMAC(tv); err == nil {
+					out = append(out, networkmgr.TagOverride{MAC: tv, Tag: sched.Tag, Action: sched.Action})
+				} else {
+					out = append(out, networkmgr.TagOverride{IP: tv, Tag: sched.Tag, Action: sched.Action})
+				}
+			}
+		} else if sched.TargetType == "tag" {
+			wantTag := strings.ToLower(strings.TrimSpace(sched.TargetValue))
+			for _, d := range configDevs {
+				for _, t := range d.Tags {
+					if strings.ToLower(t) == wantTag {
 						out = append(out, networkmgr.TagOverride{MAC: d.MAC, IP: d.IP, Tag: sched.Tag, Action: sched.Action})
-						matched = true
-					}
-				}
-				if !matched {
-					if _, err := net.ParseMAC(tv); err == nil {
-						out = append(out, networkmgr.TagOverride{MAC: tv, Tag: sched.Tag, Action: sched.Action})
-					} else {
-						out = append(out, networkmgr.TagOverride{IP: tv, Tag: sched.Tag, Action: sched.Action})
-					}
-				}
-			} else if sched.TargetType == "tag" {
-				wantTag := strings.ToLower(strings.TrimSpace(sched.TargetValue))
-				for _, d := range configDevs {
-					for _, t := range d.Tags {
-						if strings.ToLower(t) == wantTag {
-							out = append(out, networkmgr.TagOverride{MAC: d.MAC, IP: d.IP, Tag: sched.Tag, Action: sched.Action})
-							break
-						}
+						break
 					}
 				}
 			}
 		}
 	}
 
-	if overrides, err := s.tsdbDB.ListActiveOverrides(now); err == nil {
-		for _, ov := range overrides {
-			out = append(out, networkmgr.TagOverride{MAC: ov.MAC, IP: ov.IP, Tag: ov.Tag, Action: ov.Action})
-		}
+	for _, ov := range overrides {
+		out = append(out, networkmgr.TagOverride{MAC: ov.MAC, IP: ov.IP, Tag: ov.Tag, Action: ov.Action})
 	}
 
 	return out
 }
 
-func computeDeviceEffectiveTagsAndOverrides(
-	baseTags []string,
-	mac, ip string,
-	allOverrides []tsdb.DeviceOverride,
-	runtimeTags []networkmgr.TagOverride,
-) (effective []string, isPaused bool, matchedOverrides []*lanpilotv1.DeviceOverride) {
-	effective = networkmgr.ComputeEffectiveTags(baseTags, mac, ip, runtimeTags)
+type runtimePolicyIndex struct {
+	tagsByMAC map[string][]networkmgr.TagOverride
+	tagsByIP  map[string][]networkmgr.TagOverride
+	ovsByMAC  map[string][]*lanpilotv1.DeviceOverride
+	ovsByIP   map[string][]*lanpilotv1.DeviceOverride
+}
+
+func newRuntimePolicyIndex(allOverrides []tsdb.DeviceOverride, runtimeTags []networkmgr.TagOverride) runtimePolicyIndex {
+	idx := runtimePolicyIndex{
+		tagsByMAC: make(map[string][]networkmgr.TagOverride),
+		tagsByIP:  make(map[string][]networkmgr.TagOverride),
+		ovsByMAC:  make(map[string][]*lanpilotv1.DeviceOverride),
+		ovsByIP:   make(map[string][]*lanpilotv1.DeviceOverride),
+	}
+	for _, rt := range runtimeTags {
+		if m := strings.ToLower(strings.TrimSpace(rt.MAC)); m != "" {
+			idx.tagsByMAC[m] = append(idx.tagsByMAC[m], rt)
+		}
+		if ip := strings.TrimSpace(rt.IP); ip != "" {
+			idx.tagsByIP[ip] = append(idx.tagsByIP[ip], rt)
+		}
+	}
+	for _, ov := range allOverrides {
+		p := overrideToProto(ov)
+		if m := strings.ToLower(strings.TrimSpace(ov.MAC)); m != "" {
+			idx.ovsByMAC[m] = append(idx.ovsByMAC[m], p)
+		}
+		if ip := strings.TrimSpace(ov.IP); ip != "" {
+			idx.ovsByIP[ip] = append(idx.ovsByIP[ip], p)
+		}
+	}
+	return idx
+}
+
+func (idx runtimePolicyIndex) resolve(baseTags []string, mac, ip string) (effective []string, isPaused bool, matchedOverrides []*lanpilotv1.DeviceOverride) {
+	lMAC := strings.ToLower(strings.TrimSpace(mac))
+	lIP := strings.TrimSpace(ip)
+
+	var relevantTags []networkmgr.TagOverride
+	if lMAC != "" {
+		relevantTags = append(relevantTags, idx.tagsByMAC[lMAC]...)
+	}
+	if lIP != "" {
+		relevantTags = append(relevantTags, idx.tagsByIP[lIP]...)
+	}
+	effective = networkmgr.ComputeEffectiveTags(baseTags, lMAC, lIP, relevantTags)
 	for _, t := range effective {
 		if t == "paused" {
 			isPaused = true
 			break
 		}
 	}
-	lMAC := strings.ToLower(strings.TrimSpace(mac))
-	lIP := strings.TrimSpace(ip)
-	for _, ov := range allOverrides {
-		if (ov.MAC != "" && lMAC != "" && strings.ToLower(ov.MAC) == lMAC) ||
-			(ov.IP != "" && lIP != "" && ov.IP == lIP) {
-			matchedOverrides = append(matchedOverrides, overrideToProto(ov))
+
+	var macOvs, ipOvs []*lanpilotv1.DeviceOverride
+	if lMAC != "" {
+		macOvs = idx.ovsByMAC[lMAC]
+	}
+	if lIP != "" {
+		ipOvs = idx.ovsByIP[lIP]
+	}
+	if len(macOvs) == 0 {
+		matchedOverrides = ipOvs
+	} else if len(ipOvs) == 0 {
+		matchedOverrides = macOvs
+	} else {
+		seen := make(map[int64]bool, len(macOvs)+len(ipOvs))
+		matchedOverrides = make([]*lanpilotv1.DeviceOverride, 0, len(macOvs)+len(ipOvs))
+		for _, ov := range macOvs {
+			if !seen[ov.Id] {
+				seen[ov.Id] = true
+				matchedOverrides = append(matchedOverrides, ov)
+			}
+		}
+		for _, ov := range ipOvs {
+			if !seen[ov.Id] {
+				seen[ov.Id] = true
+				matchedOverrides = append(matchedOverrides, ov)
+			}
 		}
 	}
 	return effective, isPaused, matchedOverrides

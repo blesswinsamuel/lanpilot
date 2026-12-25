@@ -145,7 +145,7 @@ func (s *LanpilotService) StartPolicyLoop(ctx context.Context) {
 		case <-ctx.Done():
 			return
 		case now := <-ticker.C:
-			if s.tsdbDB != nil {
+			if s.tsdbDB != nil && s.tsdbDB.HasExpiredOverrides(now) {
 				if n, err := s.tsdbDB.PurgeExpiredOverrides(now); err == nil && n > 0 {
 					log.Printf("info: expired %d runtime override(s)", n)
 				}

@@ -1,4 +1,4 @@
-import { Suspense, useEffect, useState, useCallback, useMemo } from 'react'
+import { Suspense, lazy, useEffect, useState, useCallback, useMemo } from 'react'
 import { Outlet, NavLink, useOutletContext, useSearchParams, useLocation } from 'react-router-dom'
 import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
@@ -21,8 +21,11 @@ import { Skeleton } from '@/components/ui/skeleton'
 import { Kbd } from '@/components/ui/kbd'
 import { SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/AppSidebar'
-import { CommandPalette } from '@/components/CommandPalette'
 import { StatusBadge } from '@/components/StatusBadge'
+
+const CommandPalette = lazy(() =>
+  import('@/components/CommandPalette').then((m) => ({ default: m.CommandPalette }))
+)
 import { LoginPage } from '@/components/LoginPage'
 import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { rpcClient, setOnUnauthenticated } from '@/lib/client'
@@ -171,14 +174,31 @@ export function RootLayout() {
     return () => setOnUnauthenticated(null)
   }, [])
 
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
+        e.preventDefault()
+        setCmdOpen((prev) => !prev)
+      }
+    }
+    window.addEventListener('keydown', onKeyDown)
+    return () => window.removeEventListener('keydown', onKeyDown)
+  }, [])
+
   const onHealthRoute = pathname === '/health'
   const onDdnsRoute = pathname === '/ddns'
+  const needsDevices =
+    pathname === '/overview' ||
+    pathname === '/devices' ||
+    pathname.startsWith('/devices/') ||
+    pathname === '/policy' ||
+    cmdOpen
 
-  // Core queries: scoped cleanly so individual endpoint errors do not mask each other.
+  // Core queries: scoped cleanly so routes only poll the endpoints they render.
   const overviewQuery = useOverviewQuery(period, canPoll)
-  const devicesQuery = useDevicesQuery(period, canPoll)
-  const healthQuery = useInternetHealthQuery(canPoll && (onHealthRoute || pathname === '/overview'))
-  const ddnsQuery = useDDNSQuery(canPoll && (onDdnsRoute || pathname === '/overview'))
+  const devicesQuery = useDevicesQuery(period, canPoll && needsDevices)
+  const healthQuery = useInternetHealthQuery(canPoll && onHealthRoute)
+  const ddnsQuery = useDDNSQuery(canPoll && onDdnsRoute)
   const systemHealthQuery = useSystemHealthQuery(canPoll)
 
   const overview = overviewQuery.data ?? null
@@ -233,10 +253,18 @@ export function RootLayout() {
 
   const isConnected = !error && !!overview
 
-  const unknownCount = useMemo(
-    () => devices.filter((d) => !d.isConfigured && isDeviceOnline(d)).length,
-    [devices]
-  )
+  const unknownCount = useMemo(() => {
+    if (needsDevices && devicesQuery.data) {
+      return devices.filter((d) => !d.isConfigured && isDeviceOnline(d)).length
+    }
+    return systemHealth?.unknownDevicesCount ?? 0
+  }, [needsDevices, devicesQuery.data, devices, systemHealth?.unknownDevicesCount])
+
+  const devicesCount =
+    needsDevices && devicesQuery.data ? devices.length : (overview?.connectedDevicesCount ?? 0)
+
+  const ddnsEnabled = ddns?.enabled ?? systemHealth?.ddnsEnabled ?? false
+  const ddnsStatus = ddns?.lastSyncStatus ?? systemHealth?.ddnsStatus ?? ''
 
   const reloadHasError = isReloadStatusError(systemHealth?.reloadStatus)
 
@@ -322,12 +350,12 @@ export function RootLayout() {
         interfaceName={overview?.interfaceName}
         subnetCidr={overview?.lanSubnetCidr}
         isConnected={isConnected}
-        devicesCount={devices.length}
+        devicesCount={devicesCount}
         unknownCount={unknownCount}
         activeOverridesCount={systemHealth?.activeOverridesCount || 0}
         internetStatus={overview?.internetStatus}
-        ddnsEnabled={ddns?.enabled}
-        ddnsStatus={ddns?.lastSyncStatus}
+        ddnsEnabled={ddnsEnabled}
+        ddnsStatus={ddnsStatus}
         authEnabled={authEnabled}
         onLogout={handleLogout}
       />
@@ -462,13 +490,17 @@ export function RootLayout() {
         <MobileBottomNav unknownCount={unknownCount} />
       </SidebarInset>
 
-      <CommandPalette
-        open={cmdOpen}
-        onOpenChange={setCmdOpen}
-        devices={devices}
-        onRefresh={handleManualRefresh}
-        onReloadConfig={handleReloadConfig}
-      />
+      {cmdOpen && (
+        <Suspense fallback={null}>
+          <CommandPalette
+            open={cmdOpen}
+            onOpenChange={setCmdOpen}
+            devices={devices}
+            onRefresh={handleManualRefresh}
+            onReloadConfig={handleReloadConfig}
+          />
+        </Suspense>
+      )}
     </SidebarProvider>
   )
 }

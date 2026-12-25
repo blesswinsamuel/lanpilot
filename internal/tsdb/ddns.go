@@ -19,7 +19,7 @@ func (d *DB) RecordDDNSEvent(timestamp time.Time, provider, ipv4, ipv6, status, 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	res, err := d.db.Exec(
+	res, err := d.writeDB.Exec(
 		"INSERT INTO ddns_history(timestamp_unix, provider, ipv4, ipv6, status, message) VALUES(?, ?, ?, ?, ?, ?)",
 		timestamp.Unix(), provider, ipv4, ipv6, status, message,
 	)
@@ -36,7 +36,7 @@ func (d *DB) GetRecentDDNSHistory(limit int) ([]DDNSEvent, error) {
 	if limit > 500 {
 		limit = 500
 	}
-	rows, err := d.db.Query(
+	rows, err := d.readDB.Query(
 		"SELECT id, timestamp_unix, provider, ipv4, ipv6, status, message FROM ddns_history ORDER BY timestamp_unix DESC LIMIT ?",
 		limit,
 	)

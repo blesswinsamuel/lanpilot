@@ -1,6 +1,6 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   ArrowLeft,
@@ -37,7 +37,7 @@ import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
-import { queryKeys } from '@/hooks/use-router-queries'
+import { queryKeys, useDeviceDetailQuery } from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
 import { copyToClipboard, errorMessage, isDeviceOnline } from '@/lib/helpers'
 import { getPeriodRange } from '@/lib/period'
@@ -60,7 +60,10 @@ const chartConfig = {
 export function DeviceDetailPage() {
   const { ip } = useParams<{ ip: string }>()
   const { devices, period, isLoading, fetchAllData } = useRootOutletContext()
-  const device = useMemo(() => devices.find((d) => d.ipAddr === ip) || null, [devices, ip])
+  const summaryDevice = useMemo(() => devices.find((d) => d.ipAddr === ip) || null, [devices, ip])
+  const detailQuery = useDeviceDetailQuery(ip, period, Boolean(ip))
+  const detailDevice = detailQuery.data?.ipAddr === ip ? detailQuery.data : null
+  const device = detailDevice ?? summaryDevice
 
   const [scope, setScope] = useState<'wan' | 'lan' | 'total'>('wan')
   const [connections, setConnections] = useState<ConnectionEntry[]>([])
@@ -88,6 +91,7 @@ export function DeviceDetailPage() {
   const historyQuery = useQuery({
     queryKey: queryKeys.timeSeries(period, `dev:${scope}`, ip),
     enabled: Boolean(ip),
+    placeholderData: keepPreviousData,
     queryFn: async ({ signal }) => {
       if (!ip) return []
       const { fromUnix, toUnix, stepSeconds } = getPeriodRange(period)
@@ -182,7 +186,7 @@ export function DeviceDetailPage() {
     }
   }
 
-  if (!device && isLoading) {
+  if (!device && (isLoading || detailQuery.isLoading)) {
     return (
       <div className="space-y-4">
         <Skeleton className="h-6 w-48" />

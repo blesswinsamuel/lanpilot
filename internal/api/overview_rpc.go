@@ -126,7 +126,7 @@ func (s *LanpilotService) GetSystemHealth(
 	if s.dbPath != "" && s.dbPath != ":memory:" {
 		diskPath = filepath.Dir(s.dbPath)
 	}
-	sh := lanpilot.ReadSystemHealth(diskPath)
+	sh := lanpilot.ReadSystemHealthCached(diskPath, 3*time.Second)
 
 	ifaces := make([]*lanpilotv1.InterfaceStatus, len(sh.Interfaces))
 	for i, ifc := range sh.Interfaces {
@@ -188,6 +188,12 @@ func (s *LanpilotService) GetSystemHealth(
 		}
 	}
 
+	var ddnsEnabled bool
+	var ddnsStatus string
+	if s.ddnsManager != nil {
+		ddnsEnabled, ddnsStatus = s.ddnsManager.GetSummary()
+	}
+
 	return connect.NewResponse(&lanpilotv1.GetSystemHealthResponse{
 		Load_1:               sh.Load1,
 		Load_5:               sh.Load5,
@@ -202,6 +208,8 @@ func (s *LanpilotService) GetSystemHealth(
 		ReloadStatus:         reloadProto,
 		UnknownDevicesCount:  unknownCount,
 		ActiveOverridesCount: activeOverrides,
+		DdnsEnabled:          ddnsEnabled,
+		DdnsStatus:           ddnsStatus,
 	}), nil
 }
 

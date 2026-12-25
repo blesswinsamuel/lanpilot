@@ -1,31 +1,201 @@
 package main
 
 import (
+	"compress/gzip"
 	"context"
 	"encoding/binary"
 	"errors"
 	"fmt"
+	"io"
 	"log"
 	"net"
 	"net/http"
 	"os"
 	"os/signal"
 	"path/filepath"
+	"strconv"
 	"strings"
+	"sync"
 	"syscall"
 	"time"
 
+	"connectrpc.com/connect"
 	"github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1/lanpilotv1connect"
 	"github.com/blesswinsamuel/lanpilot/internal/api"
-	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/ddns"
+	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
 	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
 	"github.com/blesswinsamuel/lanpilot/internal/web"
 	"github.com/rs/cors"
 )
 
-const defaultLANSubnetCIDR = "10.100.0.0/16"
+const (
+	defaultLANSubnetCIDR = "10.100.0.0/16"
+	rpcGzipMinBytes      = 1024
+)
+
+var gzipWriterPool = sync.Pool{
+	New: func() any {
+		w, _ := gzip.NewWriterLevel(io.Discard, gzip.BestSpeed)
+		return w
+	},
+}
+
+func acceptsGzip(header string) bool {
+	for _, part := range strings.Split(header, ",") {
+		part = strings.TrimSpace(part)
+		name, params, hasParams := strings.Cut(part, ";")
+		if !strings.EqualFold(strings.TrimSpace(name), "gzip") {
+			continue
+		}
+		if hasParams {
+			for _, p := range strings.Split(params, ";") {
+				k, v, ok := strings.Cut(strings.TrimSpace(p), "=")
+				if ok && strings.EqualFold(strings.TrimSpace(k), "q") {
+					if q, err := strconv.ParseFloat(strings.TrimSpace(v), 64); err == nil && q <= 0 {
+						return false
+					}
+				}
+			}
+		}
+		return true
+	}
+	return false
+}
+
+func appendVaryHeader(h http.Header, value string) {
+	for _, existing := range h.Values("Vary") {
+		for _, tok := range strings.Split(existing, ",") {
+			if strings.EqualFold(strings.TrimSpace(tok), value) {
+				return
+			}
+		}
+	}
+	h.Add("Vary", value)
+}
+
+type gzipResponseWriter struct {
+	http.ResponseWriter
+	statusCode  int
+	wroteHeader bool
+	decided     bool
+	compressing bool
+	buf         []byte
+	gzw         *gzip.Writer
+}
+
+func (g *gzipResponseWriter) WriteHeader(code int) {
+	if g.decided {
+		g.ResponseWriter.WriteHeader(code)
+		return
+	}
+	g.statusCode = code
+	g.wroteHeader = true
+}
+
+func (g *gzipResponseWriter) shouldSkipCompression() bool {
+	if g.statusCode == http.StatusNoContent || g.statusCode == http.StatusNotModified {
+		return true
+	}
+	return g.ResponseWriter.Header().Get("Content-Encoding") != ""
+}
+
+func (g *gzipResponseWriter) Write(p []byte) (int, error) {
+	if !g.wroteHeader {
+		g.statusCode = http.StatusOK
+		g.wroteHeader = true
+	}
+	if g.decided {
+		if g.compressing {
+			return g.gzw.Write(p)
+		}
+		return g.ResponseWriter.Write(p)
+	}
+	if g.shouldSkipCompression() {
+		g.decided = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+		return g.ResponseWriter.Write(p)
+	}
+	g.buf = append(g.buf, p...)
+	if len(g.buf) < rpcGzipMinBytes {
+		return len(p), nil
+	}
+	g.startGzip()
+	if _, err := g.gzw.Write(g.buf); err != nil {
+		return 0, err
+	}
+	g.buf = nil
+	return len(p), nil
+}
+
+func (g *gzipResponseWriter) startGzip() {
+	g.decided = true
+	g.compressing = true
+	h := g.ResponseWriter.Header()
+	if h.Get("Content-Type") == "" && len(g.buf) > 0 {
+		h.Set("Content-Type", http.DetectContentType(g.buf))
+	}
+	h.Set("Content-Encoding", "gzip")
+	h.Del("Content-Length")
+	appendVaryHeader(h, "Accept-Encoding")
+	g.ResponseWriter.WriteHeader(g.statusCode)
+
+	gzw := gzipWriterPool.Get().(*gzip.Writer)
+	gzw.Reset(g.ResponseWriter)
+	g.gzw = gzw
+}
+
+func (g *gzipResponseWriter) Flush() {
+	if g.compressing && g.gzw != nil {
+		_ = g.gzw.Flush()
+	} else if !g.decided && g.wroteHeader {
+		g.decided = true
+		g.ResponseWriter.WriteHeader(g.statusCode)
+		if len(g.buf) > 0 {
+			_, _ = g.ResponseWriter.Write(g.buf)
+			g.buf = nil
+		}
+	}
+	if fl, ok := g.ResponseWriter.(http.Flusher); ok {
+		fl.Flush()
+	}
+}
+
+func (g *gzipResponseWriter) finish() {
+	if g.compressing && g.gzw != nil {
+		_ = g.gzw.Close()
+		g.gzw.Reset(io.Discard)
+		gzipWriterPool.Put(g.gzw)
+		g.gzw = nil
+		return
+	}
+	if !g.decided && g.wroteHeader {
+		if len(g.buf) > 0 {
+			appendVaryHeader(g.ResponseWriter.Header(), "Accept-Encoding")
+		}
+		g.ResponseWriter.WriteHeader(g.statusCode)
+		if len(g.buf) > 0 {
+			_, _ = g.ResponseWriter.Write(g.buf)
+			g.buf = nil
+		}
+	}
+}
+
+// gzipMiddleware compresses unary RPC responses >= rpcGzipMinBytes when the client accepts gzip,
+// while bypassing ServerStream endpoints such as StreamLiveStats.
+func gzipMiddleware(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.URL.Path == lanpilotv1connect.LanpilotServiceStreamLiveStatsProcedure ||
+			!acceptsGzip(r.Header.Get("Accept-Encoding")) {
+			next.ServeHTTP(w, r)
+			return
+		}
+		gw := &gzipResponseWriter{ResponseWriter: w, statusCode: http.StatusOK}
+		defer gw.finish()
+		next.ServeHTTP(gw, r)
+	})
+}
 
 func parseLANSubnet(raw string) (uint32, uint32, error) {
 	cidr := strings.TrimSpace(raw)
@@ -261,6 +431,7 @@ func main() {
 	tsdbDB.StartRetentionWorker(ctx, 1*time.Hour, 7*24*time.Hour)
 
 	arpCollector := lanpilot.NewArpCollector("/proc/net/arp")
+	arpCollector.SetCacheTTL(2 * time.Second)
 	internetChecker := lanpilot.NewInternetChecker(checkInterval, checkTargets, tsdbDB)
 	internetChecker.SetSampleSink(func(samples []lanpilot.MetricSample) {
 		dbSamples := make([]tsdb.Sample, len(samples))
@@ -354,8 +525,11 @@ func main() {
 	}
 	go routerService.StartPolicyLoop(ctx)
 
-	rpcPath, rpcHandler := lanpilotv1connect.NewLanpilotServiceHandler(routerService)
-	protectedRPCHandler := authMgr.WrapHTTP(rpcHandler)
+	rpcPath, rpcHandler := lanpilotv1connect.NewLanpilotServiceHandler(
+		routerService,
+		connect.WithCompressMinBytes(rpcGzipMinBytes),
+	)
+	protectedRPCHandler := gzipMiddleware(authMgr.WrapHTTP(rpcHandler))
 
 	port := os.Getenv("PORT")
 	if port == "" {

@@ -13,8 +13,11 @@ service LanpilotService {
   // Get overview status, summary counters, and current bandwidth rates.
   rpc GetOverview(GetOverviewRequest) returns (GetOverviewResponse);
 
-  // List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
+  // List discovered ARP devices with cached hostnames, DHCP leases, overrides, and summary traffic stats.
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
+
+  // Get full details for a single device (including protocol and peer breakdowns).
+  rpc GetDevice(GetDeviceRequest) returns (GetDeviceResponse);
 
   // Get internet connectivity targets, status, and latency diagnostics.
   rpc GetInternetHealth(GetInternetHealthRequest) returns (GetInternetHealthResponse);
@@ -253,6 +256,16 @@ message ListDevicesResponse {
   repeated Device devices = 1;
 }
 
+message GetDeviceRequest {
+  string ip_addr = 1;
+  int64 from_unix = 2;
+  int64 to_unix = 3;
+}
+
+message GetDeviceResponse {
+  Device device = 1;
+}
+
 message GetInternetHealthRequest {}
 
 message TargetHealth {
@@ -323,6 +336,8 @@ message GetSystemHealthResponse {
   ReloadStatus reload_status = 11;
   int32 unknown_devices_count = 12;
   int32 active_overrides_count = 13;
+  bool ddns_enabled = 14;
+  string ddns_status = 15;
 }
 
 message ReloadConfigRequest {}

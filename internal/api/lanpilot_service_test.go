@@ -614,3 +614,71 @@ devices:
 
 
 
+
+func TestLanpilotService_GetDeviceAndSlimListAndSystemHealthDDNS(t *testing.T) {
+	db, err := tsdb.Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+	db.SetSampleInterval(15 * time.Second)
+
+	now := time.Now().Truncate(time.Second)
+	_ = db.UpsertDevice("aa:bb:cc:dd:ee:01", "10.100.1.10", "workstation", "lan", now)
+	_ = db.InsertSamples([]tsdb.Sample{
+		{Metric: tsdb.MetricDeviceWanBytesRate, Labels: map[string]string{"ip": "10.100.1.10", "direction": "ingress"}, Timestamp: now.Add(-30 * time.Second), Value: 100},
+		{Metric: tsdb.MetricDeviceProtocolBytesRate, Labels: map[string]string{"ip": "10.100.1.10", "protocol": "TCP", "direction": "ingress"}, Timestamp: now.Add(-30 * time.Second), Value: 100},
+		{Metric: tsdb.MetricDevicePeerBytesRate, Labels: map[string]string{"ip": "10.100.1.10", "peer_ip": "10.100.1.1", "direction": "egress"}, Timestamp: now.Add(-30 * time.Second), Value: 40},
+	})
+
+	ddnsMgr := ddns.NewManager(ddns.ManagerConfig{
+		Enabled:  true,
+		Provider: &testDDNSProvider{},
+		Detector: &testDDNSDetector{},
+		Domains:  []string{"home.example.com"},
+		Store:    db,
+	})
+	svc := NewLanpilotService("lan", "10.100.0.0/16", nil, nil, nil, db, nil, nil, ddnsMgr, nil)
+	ctx := context.Background()
+
+	listRes, err := svc.ListDevices(ctx, connect.NewRequest(&lanpilotv1.ListDevicesRequest{
+		FromUnix: now.Add(-time.Minute).Unix(),
+		ToUnix:   now.Unix(),
+	}))
+	if err != nil {
+		t.Fatalf("ListDevices: %v", err)
+	}
+	if len(listRes.Msg.Devices) != 1 {
+		t.Fatalf("expected 1 device, got %d", len(listRes.Msg.Devices))
+	}
+	if len(listRes.Msg.Devices[0].Protocols) != 0 || len(listRes.Msg.Devices[0].Peers) != 0 {
+		t.Errorf("expected slim ListDevices without protocols/peers, got %+v", listRes.Msg.Devices[0])
+	}
+
+	detRes, err := svc.GetDevice(ctx, connect.NewRequest(&lanpilotv1.GetDeviceRequest{
+		IpAddr:   "10.100.1.10",
+		FromUnix: now.Add(-time.Minute).Unix(),
+		ToUnix:   now.Unix(),
+	}))
+	if err != nil {
+		t.Fatalf("GetDevice: %v", err)
+	}
+	if len(detRes.Msg.Device.Protocols) != 1 || detRes.Msg.Device.Protocols[0].Protocol != "TCP" {
+		t.Errorf("expected TCP protocol in GetDevice, got %+v", detRes.Msg.Device.Protocols)
+	}
+	if len(detRes.Msg.Device.Peers) != 1 || detRes.Msg.Device.Peers[0].IpAddr != "10.100.1.1" {
+		t.Errorf("expected peer 10.100.1.1 in GetDevice, got %+v", detRes.Msg.Device.Peers)
+	}
+
+	if _, err := svc.GetDevice(ctx, connect.NewRequest(&lanpilotv1.GetDeviceRequest{IpAddr: "10.100.99.99"})); connect.CodeOf(err) != connect.CodeNotFound {
+		t.Errorf("expected NotFound for missing device, got %v", err)
+	}
+
+	sysRes, err := svc.GetSystemHealth(ctx, connect.NewRequest(&lanpilotv1.GetSystemHealthRequest{}))
+	if err != nil {
+		t.Fatalf("GetSystemHealth: %v", err)
+	}
+	if !sysRes.Msg.DdnsEnabled || sysRes.Msg.DdnsStatus != "pending" {
+		t.Errorf("expected ddnsEnabled=true status=pending, got enabled=%v status=%q", sysRes.Msg.DdnsEnabled, sysRes.Msg.DdnsStatus)
+	}
+}

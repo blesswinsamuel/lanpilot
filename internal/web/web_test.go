@@ -1,16 +1,21 @@
 package web
 
 import (
+	"compress/gzip"
+	"io"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"testing"
 	"testing/fstest"
 )
 
 func TestHandlerHeadersAndRouting(t *testing.T) {
+	bigJS := strings.Repeat("console.log('hello world');", 100)
 	fsys := fstest.MapFS{
-		"index.html":       {Data: []byte("<html>ok</html>")},
-		"assets/app-1.js":  {Data: []byte("console.log(1)")},
+		"index.html":          {Data: []byte("<html>ok</html>")},
+		"assets/app-1.js":     {Data: []byte(bigJS)},
+		"assets/font-1.woff2": {Data: []byte(strings.Repeat("WOFF2DATA", 50))},
 	}
 	h := newHandler(fsys)
 
@@ -37,7 +42,7 @@ func TestHandlerHeadersAndRouting(t *testing.T) {
 		t.Errorf("expected empty 200 on HEAD, got %d len=%d", recHead.Code, recHead.Body.Len())
 	}
 
-	// Immutable asset caching
+	// Immutable asset caching (raw without Accept-Encoding)
 	recAsset := httptest.NewRecorder()
 	h.ServeHTTP(recAsset, httptest.NewRequest(http.MethodGet, "/assets/app-1.js", nil))
 	if recAsset.Code != http.StatusOK {
@@ -45,6 +50,52 @@ func TestHandlerHeadersAndRouting(t *testing.T) {
 	}
 	if recAsset.Header().Get("Cache-Control") != "public, max-age=31536000, immutable" {
 		t.Errorf("unexpected asset cache header: %q", recAsset.Header().Get("Cache-Control"))
+	}
+	if recAsset.Header().Get("Content-Encoding") != "" {
+		t.Errorf("expected raw response without Accept-Encoding: gzip")
+	}
+	etag := recAsset.Header().Get("ETag")
+	if etag == "" {
+		t.Fatalf("expected ETag header")
+	}
+
+	// Conditional ETag -> 304
+	req304 := httptest.NewRequest(http.MethodGet, "/assets/app-1.js", nil)
+	req304.Header.Set("If-None-Match", etag)
+	rec304 := httptest.NewRecorder()
+	h.ServeHTTP(rec304, req304)
+	if rec304.Code != http.StatusNotModified {
+		t.Errorf("expected 304, got %d", rec304.Code)
+	}
+
+	// Gzipped asset when Accept-Encoding includes gzip
+	reqGZ := httptest.NewRequest(http.MethodGet, "/assets/app-1.js", nil)
+	reqGZ.Header.Set("Accept-Encoding", "gzip, deflate")
+	recGZ := httptest.NewRecorder()
+	h.ServeHTTP(recGZ, reqGZ)
+	if recGZ.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected Content-Encoding: gzip, got %q", recGZ.Header().Get("Content-Encoding"))
+	}
+	if recGZ.Body.Len() >= len(bigJS) {
+		t.Errorf("expected compressed payload smaller than raw (%d >= %d)", recGZ.Body.Len(), len(bigJS))
+	}
+	zr, err := gzip.NewReader(recGZ.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	decoded, err := io.ReadAll(zr)
+	zr.Close()
+	if err != nil || string(decoded) != bigJS {
+		t.Fatalf("decoded gzip mismatch (err=%v)", err)
+	}
+
+	// .woff2 is never gzipped
+	reqFont := httptest.NewRequest(http.MethodGet, "/assets/font-1.woff2", nil)
+	reqFont.Header.Set("Accept-Encoding", "gzip")
+	recFont := httptest.NewRecorder()
+	h.ServeHTTP(recFont, reqFont)
+	if recFont.Header().Get("Content-Encoding") != "" {
+		t.Errorf("expected .woff2 served uncompressed, got %q", recFont.Header().Get("Content-Encoding"))
 	}
 
 	// Missing asset returns 404 instead of index.html

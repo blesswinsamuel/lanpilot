@@ -3,6 +3,7 @@ package tsdb
 import (
 	"fmt"
 	"net"
+	"slices"
 	"sort"
 	"strconv"
 	"strings"
@@ -157,6 +158,57 @@ func parseDays(raw string) ([]int, error) {
 	return out, nil
 }
 
+// loadOverridesLocked loads all overrides from readDB into cache. Caller must hold policyCacheMu.
+func (d *DB) loadOverridesLocked() error {
+	rows, err := d.readDB.Query(
+		`SELECT id, mac, ip, tag, action, reason, expires_at, created_at
+		 FROM device_overrides
+		 ORDER BY created_at DESC`,
+	)
+	if err != nil {
+		return fmt.Errorf("list overrides: %w", err)
+	}
+	defer rows.Close()
+
+	var out []DeviceOverride
+	var minExp int64
+	for rows.Next() {
+		var ov DeviceOverride
+		var expUnix, createdUnix int64
+		if err := rows.Scan(&ov.ID, &ov.MAC, &ov.IP, &ov.Tag, &ov.Action, &ov.Reason, &expUnix, &createdUnix); err != nil {
+			return fmt.Errorf("scan device override: %w", err)
+		}
+		if expUnix > 0 {
+			ov.ExpiresAt = time.Unix(expUnix, 0)
+			if minExp == 0 || expUnix < minExp {
+				minExp = expUnix
+			}
+		}
+		ov.CreatedAt = time.Unix(createdUnix, 0)
+		out = append(out, ov)
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate device overrides: %w", err)
+	}
+
+	d.overridesCache = out
+	d.nextOverrideExpiry = minExp
+	d.overridesLoaded = true
+	return nil
+}
+
+func (d *DB) invalidateOverridesCache() {
+	d.policyCacheMu.Lock()
+	d.overridesLoaded = false
+	d.policyCacheMu.Unlock()
+}
+
+func (d *DB) invalidateSchedulesCache() {
+	d.policyCacheMu.Lock()
+	d.schedulesLoaded = false
+	d.policyCacheMu.Unlock()
+}
+
 // Device overrides CRUD
 
 func (d *DB) CreateOverride(ov DeviceOverride) (DeviceOverride, error) {
@@ -199,82 +251,85 @@ func (d *DB) CreateOverride(ov DeviceOverride) (DeviceOverride, error) {
 	}
 
 	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	res, err := d.db.Exec(
+	res, err := d.writeDB.Exec(
 		`INSERT INTO device_overrides(mac, ip, tag, action, reason, expires_at, created_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?)`,
 		ov.MAC, ov.IP, ov.Tag, ov.Action, ov.Reason, expUnix, ov.CreatedAt.Unix(),
 	)
+	var id int64
+	if err == nil {
+		id, err = res.LastInsertId()
+	}
+	d.writeMu.Unlock()
 	if err != nil {
 		return DeviceOverride{}, fmt.Errorf("insert device override: %w", err)
 	}
-	id, err := res.LastInsertId()
-	if err != nil {
-		return DeviceOverride{}, err
-	}
+	d.invalidateOverridesCache()
 	ov.ID = id
 	return ov, nil
 }
 
 func (d *DB) DeleteOverride(id int64) error {
 	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	res, err := d.db.Exec("DELETE FROM device_overrides WHERE id = ?", id)
+	res, err := d.writeDB.Exec("DELETE FROM device_overrides WHERE id = ?", id)
+	var n int64
+	if err == nil {
+		n, err = res.RowsAffected()
+	}
+	d.writeMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("delete device override: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("rows affected: %w", err)
 	}
 	if n == 0 {
 		return fmt.Errorf("override %d not found", id)
 	}
+	d.invalidateOverridesCache()
 	return nil
+}
+
+// HasExpiredOverrides reports whether any cached override has expired by now.
+func (d *DB) HasExpiredOverrides(now time.Time) bool {
+	d.policyCacheMu.Lock()
+	defer d.policyCacheMu.Unlock()
+	if !d.overridesLoaded {
+		if err := d.loadOverridesLocked(); err != nil {
+			return true
+		}
+	}
+	return d.nextOverrideExpiry > 0 && now.Unix() >= d.nextOverrideExpiry
 }
 
 func (d *DB) PurgeExpiredOverrides(now time.Time) (int64, error) {
 	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	res, err := d.db.Exec("DELETE FROM device_overrides WHERE expires_at > 0 AND expires_at <= ?", now.Unix())
+	res, err := d.writeDB.Exec("DELETE FROM device_overrides WHERE expires_at > 0 AND expires_at <= ?", now.Unix())
+	var n int64
+	if err == nil {
+		n, err = res.RowsAffected()
+	}
+	d.writeMu.Unlock()
 	if err != nil {
 		return 0, fmt.Errorf("purge expired overrides: %w", err)
 	}
-	return res.RowsAffected()
+	d.invalidateOverridesCache()
+	return n, nil
 }
 
 func (d *DB) ListActiveOverrides(now time.Time) ([]DeviceOverride, error) {
-	rows, err := d.db.Query(
-		`SELECT id, mac, ip, tag, action, reason, expires_at, created_at
-		 FROM device_overrides
-		 WHERE expires_at = 0 OR expires_at > ?
-		 ORDER BY created_at DESC`,
-		now.Unix(),
-	)
-	if err != nil {
-		return nil, fmt.Errorf("list active overrides: %w", err)
+	d.policyCacheMu.Lock()
+	if !d.overridesLoaded {
+		if err := d.loadOverridesLocked(); err != nil {
+			d.policyCacheMu.Unlock()
+			return nil, err
+		}
 	}
-	defer rows.Close()
-
+	nowUnix := now.Unix()
 	var out []DeviceOverride
-	for rows.Next() {
-		var ov DeviceOverride
-		var expUnix, createdUnix int64
-		if err := rows.Scan(&ov.ID, &ov.MAC, &ov.IP, &ov.Tag, &ov.Action, &ov.Reason, &expUnix, &createdUnix); err != nil {
-			return nil, fmt.Errorf("scan device override: %w", err)
+	for _, ov := range d.overridesCache {
+		if ov.ExpiresAt.IsZero() || ov.ExpiresAt.Unix() > nowUnix {
+			out = append(out, ov)
 		}
-		if expUnix > 0 {
-			ov.ExpiresAt = time.Unix(expUnix, 0)
-		}
-		ov.CreatedAt = time.Unix(createdUnix, 0)
-		out = append(out, ov)
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate device overrides: %w", err)
-	}
+	d.policyCacheMu.Unlock()
 	return out, nil
 }
 
@@ -331,25 +386,25 @@ func (d *DB) UpsertSchedule(s TagSchedule) (TagSchedule, error) {
 	}
 
 	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
 	if s.ID > 0 {
-		res, err := d.db.Exec(
+		res, err := d.writeDB.Exec(
 			`UPDATE tag_schedules
 			 SET name = ?, target_type = ?, target_value = ?, tag = ?, action = ?, days_of_week = ?, start_time = ?, end_time = ?, enabled = ?
 			 WHERE id = ?`,
 			s.Name, s.TargetType, s.TargetValue, s.Tag, s.Action, daysStr, s.StartTime, s.EndTime, enabledInt, s.ID,
 		)
+		var n int64
+		if err == nil {
+			n, err = res.RowsAffected()
+		}
+		d.writeMu.Unlock()
 		if err != nil {
 			return TagSchedule{}, fmt.Errorf("update schedule: %w", err)
-		}
-		n, err := res.RowsAffected()
-		if err != nil {
-			return TagSchedule{}, fmt.Errorf("rows affected: %w", err)
 		}
 		if n == 0 {
 			return TagSchedule{}, fmt.Errorf("schedule %d not found", s.ID)
 		}
+		d.invalidateSchedulesCache()
 		s.DaysOfWeek = parsedDays
 		return s, nil
 	}
@@ -357,42 +412,72 @@ func (d *DB) UpsertSchedule(s TagSchedule) (TagSchedule, error) {
 	if s.CreatedAt.IsZero() {
 		s.CreatedAt = time.Now()
 	}
-	res, err := d.db.Exec(
+	res, err := d.writeDB.Exec(
 		`INSERT INTO tag_schedules(name, target_type, target_value, tag, action, days_of_week, start_time, end_time, enabled, created_at)
 		 VALUES(?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		s.Name, s.TargetType, s.TargetValue, s.Tag, s.Action, daysStr, s.StartTime, s.EndTime, enabledInt, s.CreatedAt.Unix(),
 	)
+	if err == nil {
+		s.ID, err = res.LastInsertId()
+	}
+	d.writeMu.Unlock()
 	if err != nil {
 		return TagSchedule{}, fmt.Errorf("insert schedule: %w", err)
 	}
-	s.ID, err = res.LastInsertId()
-	if err != nil {
-		return TagSchedule{}, fmt.Errorf("last insert id: %w", err)
-	}
+	d.invalidateSchedulesCache()
 	s.DaysOfWeek = parsedDays
 	return s, nil
 }
 
 func (d *DB) DeleteSchedule(id int64) error {
 	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	res, err := d.db.Exec("DELETE FROM tag_schedules WHERE id = ?", id)
+	res, err := d.writeDB.Exec("DELETE FROM tag_schedules WHERE id = ?", id)
+	var n int64
+	if err == nil {
+		n, err = res.RowsAffected()
+	}
+	d.writeMu.Unlock()
 	if err != nil {
 		return fmt.Errorf("delete schedule: %w", err)
-	}
-	n, err := res.RowsAffected()
-	if err != nil {
-		return fmt.Errorf("rows affected: %w", err)
 	}
 	if n == 0 {
 		return fmt.Errorf("schedule %d not found", id)
 	}
+	d.invalidateSchedulesCache()
 	return nil
 }
 
+func cloneSchedules(src []TagSchedule) []TagSchedule {
+	if len(src) == 0 {
+		return nil
+	}
+	out := make([]TagSchedule, len(src))
+	for i, s := range src {
+		cp := s
+		if s.DaysOfWeek != nil {
+			cp.DaysOfWeek = slices.Clone(s.DaysOfWeek)
+		}
+		out[i] = cp
+	}
+	return out
+}
+
 func (d *DB) ListSchedules() ([]TagSchedule, error) {
-	rows, err := d.db.Query(
+	d.policyCacheMu.RLock()
+	if d.schedulesLoaded {
+		out := cloneSchedules(d.schedulesCache)
+		d.policyCacheMu.RUnlock()
+		return out, nil
+	}
+	d.policyCacheMu.RUnlock()
+
+	d.policyCacheMu.Lock()
+	defer d.policyCacheMu.Unlock()
+	if d.schedulesLoaded {
+		return cloneSchedules(d.schedulesCache), nil
+	}
+
+	rows, err := d.readDB.Query(
 		`SELECT id, name, target_type, target_value, tag, action, days_of_week, start_time, end_time, enabled, created_at
 		 FROM tag_schedules
 		 ORDER BY name ASC, id ASC`,
@@ -423,7 +508,10 @@ func (d *DB) ListSchedules() ([]TagSchedule, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate schedules: %w", err)
 	}
-	return out, nil
+
+	d.schedulesCache = out
+	d.schedulesLoaded = true
+	return cloneSchedules(d.schedulesCache), nil
 }
 
 // Audit log
@@ -436,7 +524,7 @@ func (d *DB) RecordAudit(actor, action, target, details string) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	_, err := d.db.Exec(
+	_, err := d.writeDB.Exec(
 		`INSERT INTO audit_log(timestamp_unix, actor, action, target, details) VALUES(?, ?, ?, ?, ?)`,
 		time.Now().Unix(), actor, action, target, details,
 	)
@@ -450,7 +538,7 @@ func (d *DB) ListAuditLog(limit int) ([]AuditEntry, error) {
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
-	rows, err := d.db.Query(
+	rows, err := d.readDB.Query(
 		`SELECT id, timestamp_unix, actor, action, target, details
 		 FROM audit_log
 		 ORDER BY timestamp_unix DESC, id DESC

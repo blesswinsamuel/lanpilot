@@ -1,10 +1,17 @@
 package main
 
 import (
+	"compress/gzip"
 	"encoding/binary"
+	"io"
 	"net"
+	"net/http"
+	"net/http/httptest"
+	"strings"
 	"testing"
 	"time"
+
+	"github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1/lanpilotv1connect"
 )
 
 
@@ -83,3 +90,54 @@ func TestParseDomains(t *testing.T) {
 	}
 }
 
+
+func TestGzipMiddleware(t *testing.T) {
+	largeBody := strings.Repeat("lanpilot-rpc-payload-", 120)
+	smallBody := "ok"
+
+	inner := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/json")
+		if r.URL.Path == "/small" {
+			_, _ = w.Write([]byte(smallBody))
+			return
+		}
+		_, _ = w.Write([]byte(largeBody))
+	})
+	h := gzipMiddleware(inner)
+
+	// Large unary body -> gzipped
+	reqLarge := httptest.NewRequest(http.MethodPost, "/lanpilot.v1.LanpilotService/ListDevices", nil)
+	reqLarge.Header.Set("Accept-Encoding", "gzip")
+	recLarge := httptest.NewRecorder()
+	h.ServeHTTP(recLarge, reqLarge)
+	if recLarge.Header().Get("Content-Encoding") != "gzip" {
+		t.Fatalf("expected gzip encoding, got %q", recLarge.Header().Get("Content-Encoding"))
+	}
+	zr, err := gzip.NewReader(recLarge.Body)
+	if err != nil {
+		t.Fatalf("gzip reader: %v", err)
+	}
+	got, err := io.ReadAll(zr)
+	zr.Close()
+	if err != nil || string(got) != largeBody {
+		t.Fatalf("decoded body mismatch (err=%v)", err)
+	}
+
+	// Small body -> raw
+	reqSmall := httptest.NewRequest(http.MethodPost, "/small", nil)
+	reqSmall.Header.Set("Accept-Encoding", "gzip")
+	recSmall := httptest.NewRecorder()
+	h.ServeHTTP(recSmall, reqSmall)
+	if recSmall.Header().Get("Content-Encoding") != "" || recSmall.Body.String() != smallBody {
+		t.Errorf("expected raw small body, got enc=%q body=%q", recSmall.Header().Get("Content-Encoding"), recSmall.Body.String())
+	}
+
+	// StreamLiveStats -> bypassed
+	reqStream := httptest.NewRequest(http.MethodPost, lanpilotv1connect.LanpilotServiceStreamLiveStatsProcedure, nil)
+	reqStream.Header.Set("Accept-Encoding", "gzip")
+	recStream := httptest.NewRecorder()
+	h.ServeHTTP(recStream, reqStream)
+	if recStream.Header().Get("Content-Encoding") != "" || recStream.Body.String() != largeBody {
+		t.Errorf("expected StreamLiveStats bypassed, got enc=%q len=%d", recStream.Header().Get("Content-Encoding"), recStream.Body.Len())
+	}
+}

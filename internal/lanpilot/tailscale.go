@@ -5,13 +5,20 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"io"
+	"net"
+	"net/http"
+	"os"
 	"os/exec"
 	"sort"
 	"strings"
+	"sync"
 	"time"
+
+	"golang.org/x/sync/singleflight"
 )
 
-// TailscalePeer represents a read-only peer node from `tailscale status --json`.
+// TailscalePeer represents a read-only peer node from Tailscale LocalAPI / `tailscale status --json`.
 type TailscalePeer struct {
 	HostName       string   `json:"host_name"`
 	DNSName        string   `json:"dns_name"`
@@ -38,9 +45,9 @@ type TailscaleStatus struct {
 }
 
 type tsRawStatus struct {
-	BackendState string                 `json:"BackendState"`
-	Self         *tsRawPeer             `json:"Self"`
-	Peer         map[string]*tsRawPeer  `json:"Peer"`
+	BackendState string                `json:"BackendState"`
+	Self         *tsRawPeer            `json:"Self"`
+	Peer         map[string]*tsRawPeer `json:"Peer"`
 }
 
 type tsRawPeer struct {
@@ -58,6 +65,21 @@ type tsRawPeer struct {
 	TxBytes        uint64   `json:"TxBytes"`
 	LastSeen       string   `json:"LastSeen"`
 }
+
+var (
+	tsSocketPaths = []string{
+		"/var/run/tailscale/tailscaled.sock",
+		"/run/tailscale/tailscaled.sock",
+	}
+
+	tsCacheMu  sync.RWMutex
+	tsCached   TailscaleStatus
+	tsCacheExp time.Time
+	tsSF       singleflight.Group
+
+	tsHTTPClientMu sync.Mutex
+	tsHTTPClients  = map[string]*http.Client{}
+)
 
 func convertTSPeer(p *tsRawPeer) TailscalePeer {
 	if p == nil {
@@ -86,14 +108,62 @@ func convertTSPeer(p *tsRawPeer) TailscalePeer {
 	}
 }
 
-// GetTailscaleStatus executes `tailscale status --json` and returns a simplified read-only status.
-func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
+func getTSHTTPClient(sockPath string) *http.Client {
+	tsHTTPClientMu.Lock()
+	defer tsHTTPClientMu.Unlock()
+	if c, ok := tsHTTPClients[sockPath]; ok {
+		return c
+	}
+	d := &net.Dialer{Timeout: time.Second}
+	c := &http.Client{
+		Timeout: 2 * time.Second,
+		Transport: &http.Transport{
+			DialContext: func(ctx context.Context, _, _ string) (net.Conn, error) {
+				return d.DialContext(ctx, "unix", sockPath)
+			},
+			MaxIdleConnsPerHost: 2,
+		},
+	}
+	tsHTTPClients[sockPath] = c
+	return c
+}
+
+func fetchTailscaleLocalAPI(ctx context.Context) ([]byte, error) {
+	var lastErr error
+	for _, sockPath := range tsSocketPaths {
+		if _, err := os.Stat(sockPath); err != nil {
+			lastErr = err
+			continue
+		}
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, "http://local-tailscaled.sock/localapi/v0/status", nil)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		resp, err := getTSHTTPClient(sockPath).Do(req)
+		if err != nil {
+			lastErr = err
+			continue
+		}
+		body, readErr := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+		resp.Body.Close()
+		if readErr != nil {
+			lastErr = readErr
+			continue
+		}
+		if resp.StatusCode != http.StatusOK {
+			lastErr = fmt.Errorf("localapi status %d", resp.StatusCode)
+			continue
+		}
+		return body, nil
+	}
+	return nil, lastErr
+}
+
+func fetchTailscaleCLI(ctx context.Context) ([]byte, error) {
 	tsBin, err := exec.LookPath("tailscale")
 	if err != nil {
-		return TailscaleStatus{
-			Available:    false,
-			ErrorMessage: "tailscale binary not found",
-		}
+		return nil, fmt.Errorf("tailscale binary not found")
 	}
 
 	cmdCtx, cancel := context.WithTimeout(ctx, 3*time.Second)
@@ -108,9 +178,20 @@ func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
 		if se := strings.TrimSpace(stderr.String()); se != "" {
 			msg = fmt.Sprintf("%s: %s", msg, se)
 		}
-		return TailscaleStatus{
-			Available:    false,
-			ErrorMessage: msg,
+		return nil, fmt.Errorf("%s", msg)
+	}
+	return out, nil
+}
+
+func queryTailscaleStatusUncached(ctx context.Context) TailscaleStatus {
+	out, err := fetchTailscaleLocalAPI(ctx)
+	if err != nil {
+		out, err = fetchTailscaleCLI(ctx)
+		if err != nil {
+			return TailscaleStatus{
+				Available:    false,
+				ErrorMessage: err.Error(),
+			}
 		}
 	}
 
@@ -148,4 +229,43 @@ func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
 		return st.Peers[i].DNSName < st.Peers[j].DNSName
 	})
 	return st
+}
+
+// GetTailscaleStatus queries tailscaled via LocalAPI Unix socket (falling back to CLI),
+// cached for 5s on success (2s on failure) and deduplicated via singleflight.
+func GetTailscaleStatus(ctx context.Context) TailscaleStatus {
+	now := time.Now()
+	tsCacheMu.RLock()
+	if now.Before(tsCacheExp) {
+		st := tsCached
+		tsCacheMu.RUnlock()
+		return st
+	}
+	tsCacheMu.RUnlock()
+
+	res, _, _ := tsSF.Do("status", func() (any, error) {
+		now := time.Now()
+		tsCacheMu.RLock()
+		if now.Before(tsCacheExp) {
+			st := tsCached
+			tsCacheMu.RUnlock()
+			return st, nil
+		}
+		tsCacheMu.RUnlock()
+
+		fetchCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 3*time.Second)
+		defer cancel()
+		st := queryTailscaleStatusUncached(fetchCtx)
+
+		ttl := 5 * time.Second
+		if !st.Available {
+			ttl = 2 * time.Second
+		}
+		tsCacheMu.Lock()
+		tsCached = st
+		tsCacheExp = time.Now().Add(ttl)
+		tsCacheMu.Unlock()
+		return st, nil
+	})
+	return res.(TailscaleStatus)
 }

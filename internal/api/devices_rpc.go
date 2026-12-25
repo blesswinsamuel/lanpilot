@@ -12,39 +12,30 @@ import (
 	"connectrpc.com/connect"
 	lanpilotv1 "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1"
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
+	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/oui"
 	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
 	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
-	"github.com/endobit/oui"
 )
 
-func (s *LanpilotService) ListDevices(
-	ctx context.Context,
-	req *connect.Request[lanpilotv1.ListDevicesRequest],
-) (*connect.Response[lanpilotv1.ListDevicesResponse], error) {
-	var rawDevices []lanpilot.ArpDeviceEntry
-	if s.arpCollector != nil {
-		rawDevices = s.arpCollector.GetDevices()
-	}
-	var deviceRates map[string]tsdb.DeviceRate
-	if s.sampler != nil {
-		deviceRates = s.sampler.GetDeviceRates()
-	}
+type deviceBuilder struct {
+	leasesByIP   map[string]lanpilot.DHCPLease
+	leasesByMAC  map[string]lanpilot.DHCPLease
+	cfgByIP      map[string]networkmgr.Device
+	cfgByMAC     map[string]networkmgr.Device
+	ipToHostname map[string]string
+	policyIdx    runtimePolicyIndex
+}
 
-	var leasesByIP, leasesByMAC map[string]lanpilot.DHCPLease
-	if s.dhcpReader != nil {
-		leasesByIP, leasesByMAC, _ = s.dhcpReader.GetLeasesMap()
-	}
-
-	var persistedDevices []tsdb.PersistedDevice
-	if s.tsdbDB != nil {
-		persistedDevices, _ = s.tsdbDB.GetPersistedDevices()
-	}
-	persistedByMAC := make(map[string]tsdb.PersistedDevice, len(persistedDevices))
-	ipToHostname := make(map[string]string)
+func (s *LanpilotService) newDeviceBuilder(
+	nowTime time.Time,
+	persistedDevices []tsdb.PersistedDevice,
+	leasesByIP map[string]lanpilot.DHCPLease,
+	leasesByMAC map[string]lanpilot.DHCPLease,
+	configDevices []networkmgr.Device,
+) deviceBuilder {
+	ipToHostname := make(map[string]string, len(persistedDevices)+len(leasesByIP)+len(configDevices))
 	for _, pd := range persistedDevices {
-		mac := strings.ToLower(pd.HWAddr)
-		persistedByMAC[mac] = pd
-		if pd.Hostname != "" {
+		if pd.Hostname != "" && pd.IPAddr != "" {
 			ipToHostname[pd.IPAddr] = pd.Hostname
 		}
 	}
@@ -55,114 +46,110 @@ func (s *LanpilotService) ListDevices(
 			}
 		}
 	}
-
-	from := req.Msg.FromUnix
-	to := req.Msg.ToUnix
-	if to <= 0 {
-		to = time.Now().Unix()
-	}
-	if from <= 0 {
-		from = to - 86400
-	}
-	var periodUsage map[string]*tsdb.DevicePeriodUsage
-	if s.tsdbDB != nil {
-		periodUsage, _ = s.tsdbDB.GetDeviceUsageByPeriod(from, to)
-	}
-
-	var configDevices []networkmgr.Device
-	if s.networkMgr != nil {
-		configDevices = s.networkMgr.GetDevices()
-	}
-	var activeOverrides []tsdb.DeviceOverride
-	if s.tsdbDB != nil {
-		activeOverrides, _ = s.tsdbDB.ListActiveOverrides(time.Now())
-	}
-	runtimeTags := s.ComputeRuntimeTagOverridesForDevices(time.Now(), configDevices)
-
 	cfgByIP := make(map[string]networkmgr.Device, len(configDevices))
 	cfgByMAC := make(map[string]networkmgr.Device, len(configDevices))
 	for _, cd := range configDevices {
 		if cd.IP != "" {
 			cfgByIP[cd.IP] = cd
+			if cd.Name != "" {
+				ipToHostname[cd.IP] = cd.Name
+			}
 		}
 		if cd.MAC != "" {
 			cfgByMAC[strings.ToLower(cd.MAC)] = cd
 		}
 	}
 
-	now := time.Now().Unix()
-	seenMACs := make(map[string]bool)
-	seenIPs := make(map[string]bool)
-	devices := make([]*lanpilotv1.Device, 0, len(rawDevices)+len(persistedDevices)+len(configDevices))
+	var activeOverrides []tsdb.DeviceOverride
+	var schedules []tsdb.TagSchedule
+	if s.tsdbDB != nil {
+		activeOverrides, _ = s.tsdbDB.ListActiveOverrides(nowTime)
+		schedules, _ = s.tsdbDB.ListSchedules()
+	}
+	runtimeTags := ComputeRuntimeTagOverridesWith(nowTime, configDevices, schedules, activeOverrides)
 
-	createDevice := func(
-		ip, mac, rawHostname, iface, status string,
-		firstSeen, lastSeen int64,
-		arpInfo *lanpilotv1.ArpInfo,
-		rate tsdb.DeviceRate,
-		pu *tsdb.DevicePeriodUsage,
-	) *lanpilotv1.Device {
-		lMAC := strings.ToLower(strings.TrimSpace(mac))
-		var matchedCfg *networkmgr.Device
-		if cd, ok := cfgByIP[ip]; ok {
+	return deviceBuilder{
+		leasesByIP:   leasesByIP,
+		leasesByMAC:  leasesByMAC,
+		cfgByIP:      cfgByIP,
+		cfgByMAC:     cfgByMAC,
+		ipToHostname: ipToHostname,
+		policyIdx:    newRuntimePolicyIndex(activeOverrides, runtimeTags),
+	}
+}
+
+func (b deviceBuilder) build(
+	ip, mac, rawHostname, iface, status string,
+	firstSeen, lastSeen int64,
+	arpInfo *lanpilotv1.ArpInfo,
+	rate tsdb.DeviceRate,
+	pu *tsdb.DevicePeriodUsage,
+	includeDetails bool,
+) *lanpilotv1.Device {
+	lMAC := strings.ToLower(strings.TrimSpace(mac))
+	var matchedCfg *networkmgr.Device
+	if cd, ok := b.cfgByIP[ip]; ok {
+		matchedCfg = &cd
+	} else if lMAC != "" && lMAC != "00:00:00:00:00:00" {
+		if cd, ok := b.cfgByMAC[lMAC]; ok {
 			matchedCfg = &cd
-		} else if lMAC != "" && lMAC != "00:00:00:00:00:00" {
-			if cd, ok := cfgByMAC[lMAC]; ok {
-				matchedCfg = &cd
-			}
 		}
+	}
 
-		var tags, configHostnames []string
-		var vlan, configName, configId string
-		isConfigured := matchedCfg != nil
-		if matchedCfg != nil {
-			tags = matchedCfg.Tags
-			vlan = matchedCfg.Vlan
-			configName = matchedCfg.Name
-			configId = matchedCfg.ID
-			configHostnames = matchedCfg.Hostnames
-		}
+	var tags, configHostnames []string
+	var vlan, configName, configId string
+	isConfigured := matchedCfg != nil
+	if matchedCfg != nil {
+		tags = matchedCfg.Tags
+		vlan = matchedCfg.Vlan
+		configName = matchedCfg.Name
+		configId = matchedCfg.ID
+		configHostnames = matchedCfg.Hostnames
+	}
 
-		var dhcpLeaseProto *lanpilotv1.DhcpLeaseInfo
-		var lease lanpilot.DHCPLease
-		var hasLease bool
-		if leasesByIP != nil {
-			lease, hasLease = leasesByIP[ip]
+	var dhcpLeaseProto *lanpilotv1.DhcpLeaseInfo
+	var lease lanpilot.DHCPLease
+	var hasLease bool
+	if b.leasesByIP != nil {
+		lease, hasLease = b.leasesByIP[ip]
+	}
+	if !hasLease && b.leasesByMAC != nil && lMAC != "" && lMAC != "00:00:00:00:00:00" {
+		lease, hasLease = b.leasesByMAC[lMAC]
+	}
+	if hasLease {
+		dhcpLeaseProto = &lanpilotv1.DhcpLeaseInfo{
+			Hostname:   lease.Hostname,
+			ClientId:   lease.ClientID,
+			ExpireUnix: lease.Expire.Unix(),
 		}
-		if !hasLease && leasesByMAC != nil && lMAC != "" && lMAC != "00:00:00:00:00:00" {
-			lease, hasLease = leasesByMAC[lMAC]
-		}
-		if hasLease {
-			dhcpLeaseProto = &lanpilotv1.DhcpLeaseInfo{
-				Hostname:   lease.Hostname,
-				ClientId:   lease.ClientID,
-				ExpireUnix: lease.Expire.Unix(),
-			}
-		}
+	}
 
-		displayHostname := rawHostname
-		if configName != "" {
-			displayHostname = configName
-		} else if matchedCfg != nil && len(matchedCfg.Hostnames) > 0 {
-			displayHostname = matchedCfg.Hostnames[0]
-		} else if dhcpLeaseProto != nil && dhcpLeaseProto.Hostname != "" {
-			displayHostname = dhcpLeaseProto.Hostname
-		}
+	displayHostname := rawHostname
+	if configName != "" {
+		displayHostname = configName
+	} else if matchedCfg != nil && len(matchedCfg.Hostnames) > 0 {
+		displayHostname = matchedCfg.Hostnames[0]
+	} else if dhcpLeaseProto != nil && dhcpLeaseProto.Hostname != "" {
+		displayHostname = dhcpLeaseProto.Hostname
+	}
 
-		var puDl, puUl, puWanDl, puWanUl, puLanDl, puLanUl uint64
-		if pu != nil {
-			puDl, puUl = pu.DownloadBytes, pu.UploadBytes
-			puWanDl, puWanUl = pu.WanDownloadBytes, pu.WanUploadBytes
-			puLanDl, puLanUl = pu.LanDownloadBytes, pu.LanUploadBytes
-		}
+	var puDl, puUl, puWanDl, puWanUl, puLanDl, puLanUl uint64
+	if pu != nil {
+		puDl, puUl = pu.DownloadBytes, pu.UploadBytes
+		puWanDl, puWanUl = pu.WanDownloadBytes, pu.WanUploadBytes
+		puLanDl, puLanUl = pu.LanDownloadBytes, pu.LanUploadBytes
+	}
 
-		vendor := ""
-		if lMAC != "" && lMAC != "00:00:00:00:00:00" {
-			vendor = oui.Vendor(lMAC)
-		}
+	vendor := ""
+	if lMAC != "" && lMAC != "00:00:00:00:00:00" {
+		vendor = oui.Vendor(lMAC)
+	}
 
-		seenProtos := make(map[string]bool)
-		protoList := make([]*lanpilotv1.ProtocolTraffic, 0, len(rate.Protocols))
+	var protoList []*lanpilotv1.ProtocolTraffic
+	var peerList []*lanpilotv1.PeerTraffic
+	if includeDetails {
+		seenProtos := make(map[string]bool, len(rate.Protocols))
+		protoList = make([]*lanpilotv1.ProtocolTraffic, 0, len(rate.Protocols))
 		for _, p := range rate.Protocols {
 			seenProtos[p.Protocol] = true
 			dlBytes, ulBytes := p.DownloadBytes, p.UploadBytes
@@ -209,8 +196,8 @@ func (s *LanpilotService) ListDevices(
 			return protoList[a].Protocol < protoList[b].Protocol
 		})
 
-		seenPeers := make(map[string]bool)
-		peerList := make([]*lanpilotv1.PeerTraffic, 0, len(rate.Peers))
+		seenPeers := make(map[string]bool, len(rate.Peers))
+		peerList = make([]*lanpilotv1.PeerTraffic, 0, len(rate.Peers))
 		for _, pr := range rate.Peers {
 			seenPeers[pr.IPAddr] = true
 			dlBytes, ulBytes := pr.BytesReceived, pr.BytesSent
@@ -223,7 +210,7 @@ func (s *LanpilotService) ListDevices(
 			}
 			peerList = append(peerList, &lanpilotv1.PeerTraffic{
 				IpAddr:   pr.IPAddr,
-				Hostname: ipToHostname[pr.IPAddr],
+				Hostname: b.ipToHostname[pr.IPAddr],
 				Traffic: &lanpilotv1.DirectionalTraffic{
 					DownloadBytes:         dlBytes,
 					UploadBytes:           ulBytes,
@@ -241,7 +228,7 @@ func (s *LanpilotService) ListDevices(
 				if !seenPeers[peerIP] {
 					peerList = append(peerList, &lanpilotv1.PeerTraffic{
 						IpAddr:   peerIP,
-						Hostname: ipToHostname[peerIP],
+						Hostname: b.ipToHostname[peerIP],
 						Traffic: &lanpilotv1.DirectionalTraffic{
 							DownloadBytes: peerUsage.BytesReceived,
 							UploadBytes:   peerUsage.BytesSent,
@@ -258,56 +245,110 @@ func (s *LanpilotService) ListDevices(
 			}
 			return peerList[a].IpAddr < peerList[b].IpAddr
 		})
-
-		effTags, isPaused, matchedOvs := computeDeviceEffectiveTagsAndOverrides(tags, lMAC, ip, activeOverrides, runtimeTags)
-		return &lanpilotv1.Device{
-			IpAddr:        ip,
-			MacAddr:       lMAC,
-			Hostname:      displayHostname,
-			Interface:     iface,
-			Status:        status,
-			FirstSeenUnix: firstSeen,
-			LastSeenUnix:  lastSeen,
-			Arp:           arpInfo,
-			Total: &lanpilotv1.DirectionalTraffic{
-				DownloadBytes:         puDl,
-				UploadBytes:           puUl,
-				DownloadBytesPerSec:   rate.DownloadBytesPerSec,
-				UploadBytesPerSec:     rate.UploadBytesPerSec,
-				DownloadPacketsPerSec: rate.DownloadPacketsPerSec,
-				UploadPacketsPerSec:   rate.UploadPacketsPerSec,
-			},
-			Wan: &lanpilotv1.DirectionalTraffic{
-				DownloadBytes:         puWanDl,
-				UploadBytes:           puWanUl,
-				DownloadBytesPerSec:   rate.WanDownloadBytesPerSec,
-				UploadBytesPerSec:     rate.WanUploadBytesPerSec,
-				DownloadPacketsPerSec: rate.WanDownloadPacketsPerSec,
-				UploadPacketsPerSec:   rate.WanUploadPacketsPerSec,
-			},
-			Lan: &lanpilotv1.DirectionalTraffic{
-				DownloadBytes:         puLanDl,
-				UploadBytes:           puLanUl,
-				DownloadBytesPerSec:   rate.LanDownloadBytesPerSec,
-				UploadBytesPerSec:     rate.LanUploadBytesPerSec,
-				DownloadPacketsPerSec: rate.LanDownloadPacketsPerSec,
-				UploadPacketsPerSec:   rate.LanUploadPacketsPerSec,
-			},
-			Protocols:       protoList,
-			Peers:           peerList,
-			Vendor:          vendor,
-			DhcpLease:       dhcpLeaseProto,
-			Tags:            tags,
-			Vlan:            vlan,
-			ConfigName:      configName,
-			ConfigId:        configId,
-			ConfigHostnames: configHostnames,
-			IsConfigured:    isConfigured,
-			EffectiveTags:   effTags,
-			IsPaused:        isPaused,
-			ActiveOverrides: matchedOvs,
-		}
 	}
+
+	effTags, isPaused, matchedOvs := b.policyIdx.resolve(tags, lMAC, ip)
+	return &lanpilotv1.Device{
+		IpAddr:        ip,
+		MacAddr:       lMAC,
+		Hostname:      displayHostname,
+		Interface:     iface,
+		Status:        status,
+		FirstSeenUnix: firstSeen,
+		LastSeenUnix:  lastSeen,
+		Arp:           arpInfo,
+		Total: &lanpilotv1.DirectionalTraffic{
+			DownloadBytes:         puDl,
+			UploadBytes:           puUl,
+			DownloadBytesPerSec:   rate.DownloadBytesPerSec,
+			UploadBytesPerSec:     rate.UploadBytesPerSec,
+			DownloadPacketsPerSec: rate.DownloadPacketsPerSec,
+			UploadPacketsPerSec:   rate.UploadPacketsPerSec,
+		},
+		Wan: &lanpilotv1.DirectionalTraffic{
+			DownloadBytes:         puWanDl,
+			UploadBytes:           puWanUl,
+			DownloadBytesPerSec:   rate.WanDownloadBytesPerSec,
+			UploadBytesPerSec:     rate.WanUploadBytesPerSec,
+			DownloadPacketsPerSec: rate.WanDownloadPacketsPerSec,
+			UploadPacketsPerSec:   rate.WanUploadPacketsPerSec,
+		},
+		Lan: &lanpilotv1.DirectionalTraffic{
+			DownloadBytes:         puLanDl,
+			UploadBytes:           puLanUl,
+			DownloadBytesPerSec:   rate.LanDownloadBytesPerSec,
+			UploadBytesPerSec:     rate.LanUploadBytesPerSec,
+			DownloadPacketsPerSec: rate.LanDownloadPacketsPerSec,
+			UploadPacketsPerSec:   rate.LanUploadPacketsPerSec,
+		},
+		Protocols:       protoList,
+		Peers:           peerList,
+		Vendor:          vendor,
+		DhcpLease:       dhcpLeaseProto,
+		Tags:            tags,
+		Vlan:            vlan,
+		ConfigName:      configName,
+		ConfigId:        configId,
+		ConfigHostnames: configHostnames,
+		IsConfigured:    isConfigured,
+		EffectiveTags:   effTags,
+		IsPaused:        isPaused,
+		ActiveOverrides: matchedOvs,
+	}
+}
+
+func (s *LanpilotService) ListDevices(
+	ctx context.Context,
+	req *connect.Request[lanpilotv1.ListDevicesRequest],
+) (*connect.Response[lanpilotv1.ListDevicesResponse], error) {
+	var rawDevices []lanpilot.ArpDeviceEntry
+	if s.arpCollector != nil {
+		rawDevices = s.arpCollector.GetDevices()
+	}
+	var deviceRates map[string]tsdb.DeviceRate
+	if s.sampler != nil {
+		deviceRates = s.sampler.GetDeviceRates()
+	}
+
+	var leasesByIP, leasesByMAC map[string]lanpilot.DHCPLease
+	if s.dhcpReader != nil {
+		leasesByIP, leasesByMAC, _ = s.dhcpReader.GetLeasesMap()
+	}
+
+	var persistedDevices []tsdb.PersistedDevice
+	if s.tsdbDB != nil {
+		persistedDevices, _ = s.tsdbDB.GetPersistedDevices()
+	}
+	persistedByMAC := make(map[string]tsdb.PersistedDevice, len(persistedDevices))
+	for _, pd := range persistedDevices {
+		persistedByMAC[strings.ToLower(pd.HWAddr)] = pd
+	}
+
+	from := req.Msg.FromUnix
+	to := req.Msg.ToUnix
+	if to <= 0 {
+		to = time.Now().Unix()
+	}
+	if from <= 0 {
+		from = to - 86400
+	}
+	var periodUsage map[string]*tsdb.DevicePeriodUsage
+	if s.tsdbDB != nil {
+		periodUsage, _ = s.tsdbDB.GetDeviceSummaryUsageByPeriod(from, to)
+	}
+
+	var configDevices []networkmgr.Device
+	if s.networkMgr != nil {
+		configDevices = s.networkMgr.GetDevices()
+	}
+
+	nowTime := time.Now()
+	now := nowTime.Unix()
+	builder := s.newDeviceBuilder(nowTime, persistedDevices, leasesByIP, leasesByMAC, configDevices)
+
+	seenMACs := make(map[string]bool)
+	seenIPs := make(map[string]bool)
+	devices := make([]*lanpilotv1.Device, 0, len(rawDevices)+len(persistedDevices)+len(configDevices))
 
 	for _, d := range rawDevices {
 		lMAC := strings.ToLower(d.HWAddr)
@@ -333,11 +374,12 @@ func (s *LanpilotService) ListDevices(
 			rawHostname = pd.Hostname
 		}
 
-		devices = append(devices, createDevice(
+		devices = append(devices, builder.build(
 			d.IPAddr, lMAC, rawHostname, d.Device, status,
 			firstSeen, lastSeen,
 			&lanpilotv1.ArpInfo{Flags: d.Flag, IsValid: d.IsValid, Interface: d.Device},
 			deviceRates[d.IPAddr], periodUsage[d.IPAddr],
+			false,
 		))
 	}
 
@@ -350,10 +392,11 @@ func (s *LanpilotService) ListDevices(
 		if pd.IPAddr != "" {
 			seenIPs[pd.IPAddr] = true
 		}
-		devices = append(devices, createDevice(
+		devices = append(devices, builder.build(
 			pd.IPAddr, lMAC, pd.Hostname, pd.Device, "offline",
 			pd.FirstSeen.Unix(), pd.LastSeen.Unix(), nil,
 			deviceRates[pd.IPAddr], periodUsage[pd.IPAddr],
+			false,
 		))
 	}
 
@@ -368,9 +411,10 @@ func (s *LanpilotService) ListDevices(
 		if cd.IP != "" {
 			seenIPs[cd.IP] = true
 		}
-		devices = append(devices, createDevice(
+		devices = append(devices, builder.build(
 			cd.IP, lMAC, cd.Name, "", "offline",
 			0, 0, nil, tsdb.DeviceRate{}, nil,
+			false,
 		))
 	}
 
@@ -401,6 +445,114 @@ func (s *LanpilotService) ListDevices(
 	})
 
 	return connect.NewResponse(&lanpilotv1.ListDevicesResponse{Devices: devices}), nil
+}
+
+func (s *LanpilotService) GetDevice(
+	ctx context.Context,
+	req *connect.Request[lanpilotv1.GetDeviceRequest],
+) (*connect.Response[lanpilotv1.GetDeviceResponse], error) {
+	ip := strings.TrimSpace(req.Msg.IpAddr)
+	if ip == "" {
+		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("ip_addr is required"))
+	}
+
+	from := req.Msg.FromUnix
+	to := req.Msg.ToUnix
+	if to <= 0 {
+		to = time.Now().Unix()
+	}
+	if from <= 0 {
+		from = to - 86400
+	}
+
+	var rawDevices []lanpilot.ArpDeviceEntry
+	if s.arpCollector != nil {
+		rawDevices = s.arpCollector.GetDevices()
+	}
+	var leasesByIP, leasesByMAC map[string]lanpilot.DHCPLease
+	if s.dhcpReader != nil {
+		leasesByIP, leasesByMAC, _ = s.dhcpReader.GetLeasesMap()
+	}
+	var persistedDevices []tsdb.PersistedDevice
+	if s.tsdbDB != nil {
+		persistedDevices, _ = s.tsdbDB.GetPersistedDevices()
+	}
+	var configDevices []networkmgr.Device
+	if s.networkMgr != nil {
+		configDevices = s.networkMgr.GetDevices()
+	}
+
+	var rate tsdb.DeviceRate
+	if s.sampler != nil {
+		rate = s.sampler.GetDeviceRates()[ip]
+	}
+	var pu *tsdb.DevicePeriodUsage
+	if s.tsdbDB != nil {
+		pu, _ = s.tsdbDB.GetDeviceDetailUsageByPeriod(ip, from, to)
+	}
+
+	nowTime := time.Now()
+	now := nowTime.Unix()
+	builder := s.newDeviceBuilder(nowTime, persistedDevices, leasesByIP, leasesByMAC, configDevices)
+
+	persistedByMAC := make(map[string]tsdb.PersistedDevice, len(persistedDevices))
+	var matchedPersisted *tsdb.PersistedDevice
+	for i := range persistedDevices {
+		pd := &persistedDevices[i]
+		persistedByMAC[strings.ToLower(pd.HWAddr)] = *pd
+		if pd.IPAddr == ip && matchedPersisted == nil {
+			matchedPersisted = pd
+		}
+	}
+
+	for _, d := range rawDevices {
+		if d.IPAddr != ip {
+			continue
+		}
+		lMAC := strings.ToLower(d.HWAddr)
+		status := "active"
+		if d.Flag == 0 || !d.IsValid {
+			status = "unreachable"
+		} else if d.Flag&4 != 0 {
+			status = "static"
+		}
+		firstSeen, lastSeen := now, now
+		rawHostname := ""
+		if pd, ok := persistedByMAC[lMAC]; ok {
+			firstSeen = pd.FirstSeen.Unix()
+			lastSeen = pd.LastSeen.Unix()
+			rawHostname = pd.Hostname
+		}
+		dev := builder.build(
+			d.IPAddr, lMAC, rawHostname, d.Device, status,
+			firstSeen, lastSeen,
+			&lanpilotv1.ArpInfo{Flags: d.Flag, IsValid: d.IsValid, Interface: d.Device},
+			rate, pu, true,
+		)
+		return connect.NewResponse(&lanpilotv1.GetDeviceResponse{Device: dev}), nil
+	}
+
+	if matchedPersisted != nil {
+		dev := builder.build(
+			matchedPersisted.IPAddr, strings.ToLower(matchedPersisted.HWAddr),
+			matchedPersisted.Hostname, matchedPersisted.Device, "offline",
+			matchedPersisted.FirstSeen.Unix(), matchedPersisted.LastSeen.Unix(), nil,
+			rate, pu, true,
+		)
+		return connect.NewResponse(&lanpilotv1.GetDeviceResponse{Device: dev}), nil
+	}
+
+	for _, cd := range configDevices {
+		if cd.IP == ip {
+			dev := builder.build(
+				cd.IP, strings.ToLower(cd.MAC), cd.Name, "", "offline",
+				0, 0, nil, rate, pu, true,
+			)
+			return connect.NewResponse(&lanpilotv1.GetDeviceResponse{Device: dev}), nil
+		}
+	}
+
+	return nil, connect.NewError(connect.CodeNotFound, fmt.Errorf("device %q not found", ip))
 }
 
 func (s *LanpilotService) ListConfigDevices(

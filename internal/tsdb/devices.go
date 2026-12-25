@@ -2,6 +2,7 @@ package tsdb
 
 import (
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
@@ -14,7 +15,7 @@ func (d *DB) UpsertDevices(devices []PersistedDevice) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	tx, err := d.db.Begin()
+	tx, err := d.writeDB.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -51,7 +52,14 @@ func (d *DB) UpsertDevices(devices []PersistedDevice) error {
 		}
 	}
 
-	return tx.Commit()
+	if err := tx.Commit(); err != nil {
+		return err
+	}
+
+	d.devicesCacheMu.Lock()
+	d.devicesLoaded = false
+	d.devicesCacheMu.Unlock()
+	return nil
 }
 
 func (d *DB) UpsertDevice(hwAddr, ipAddr, hostname, iface string, seenAt time.Time) error {
@@ -68,7 +76,21 @@ func (d *DB) UpsertDevice(hwAddr, ipAddr, hostname, iface string, seenAt time.Ti
 }
 
 func (d *DB) GetPersistedDevices() ([]PersistedDevice, error) {
-	rows, err := d.db.Query("SELECT mac, ip, hostname, interface, first_seen, last_seen FROM devices ORDER BY last_seen DESC")
+	d.devicesCacheMu.RLock()
+	if d.devicesLoaded {
+		out := slices.Clone(d.devicesCache)
+		d.devicesCacheMu.RUnlock()
+		return out, nil
+	}
+	d.devicesCacheMu.RUnlock()
+
+	d.devicesCacheMu.Lock()
+	defer d.devicesCacheMu.Unlock()
+	if d.devicesLoaded {
+		return slices.Clone(d.devicesCache), nil
+	}
+
+	rows, err := d.readDB.Query("SELECT mac, ip, hostname, interface, first_seen, last_seen FROM devices ORDER BY last_seen DESC")
 	if err != nil {
 		return nil, err
 	}
@@ -88,5 +110,8 @@ func (d *DB) GetPersistedDevices() ([]PersistedDevice, error) {
 	if err := rows.Err(); err != nil {
 		return nil, fmt.Errorf("iterate devices: %w", err)
 	}
-	return devices, nil
+
+	d.devicesCache = devices
+	d.devicesLoaded = true
+	return slices.Clone(d.devicesCache), nil
 }

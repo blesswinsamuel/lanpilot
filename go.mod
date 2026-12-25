@@ -5,9 +5,7 @@ go 1.26.0
 require (
 	connectrpc.com/connect v1.20.0
 	github.com/cilium/ebpf v0.21.0
-	github.com/endobit/oui v0.7.0
 	github.com/fsnotify/fsnotify v1.10.1
-	github.com/google/gopacket v1.1.19
 	github.com/pressly/goose/v3 v3.28.0
 	github.com/rs/cors v1.11.1
 	golang.org/x/sync v0.22.0

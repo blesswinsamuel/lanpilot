@@ -32,6 +32,13 @@ type Manager struct {
 	reloadDnsmasqFn     func() error
 	validateDnsmasqFn   func(dhcpHosts, hosts, addresses []byte) error
 	applyNftablesFn     func(table string, includeNFT, applyScript []byte) error
+
+	// Cached last-applied output bytes (guarded by reloadMu) to avoid re-reading 4 files every 30s.
+	hasFileCache  bool
+	lastDhcpHosts []byte
+	lastHosts     []byte
+	lastAddresses []byte
+	lastNftSets   []byte
 }
 
 func NewManager(opts Options) (*Manager, error) {
@@ -149,6 +156,10 @@ func (m *Manager) Load() error {
 	}
 	m.mu.Unlock()
 
+	m.reloadMu.Lock()
+	m.hasFileCache = false
+	m.reloadMu.Unlock()
+
 	return nil
 }
 
@@ -165,6 +176,9 @@ func (m *Manager) ApplyRuntimeChanges() error {
 }
 
 func (m *Manager) ReloadNow() (ReloadStatus, error) {
+	m.reloadMu.Lock()
+	m.hasFileCache = false
+	m.reloadMu.Unlock()
 	return m.renderAndReload(true)
 }
 
@@ -227,11 +241,6 @@ func writeIfChanged(path string, data []byte) (bool, error) {
 		return false, err
 	}
 	return true, nil
-}
-
-func fileEquals(path string, data []byte) bool {
-	existing, err := os.ReadFile(path)
-	return err == nil && bytes.Equal(existing, data)
 }
 
 func (m *Manager) commitCandidate(candidate DevicesConfig) error {
@@ -303,6 +312,33 @@ func (m *Manager) commitCandidate(candidate DevicesConfig) error {
 	return nil
 }
 
+func (m *Manager) filesMatchLocked(dhcpHosts, hosts, addresses, nftSets []byte) (dnsChanged, nftChanged bool) {
+	if !m.hasFileCache {
+		d1, err1 := os.ReadFile(m.dnsmasqDhcpHosts)
+		d2, err2 := os.ReadFile(m.dnsmasqHosts)
+		d3, err3 := os.ReadFile(m.dnsmasqAddresses)
+		d4, err4 := os.ReadFile(m.nftablesSets)
+		if err1 == nil && err2 == nil && err3 == nil && err4 == nil {
+			m.lastDhcpHosts = d1
+			m.lastHosts = d2
+			m.lastAddresses = d3
+			m.lastNftSets = d4
+			m.hasFileCache = true
+		} else {
+			dnsChanged = err1 != nil || !bytes.Equal(d1, dhcpHosts) ||
+				err2 != nil || !bytes.Equal(d2, hosts) ||
+				err3 != nil || !bytes.Equal(d3, addresses)
+			nftChanged = err4 != nil || !bytes.Equal(d4, nftSets)
+			return dnsChanged, nftChanged
+		}
+	}
+	dnsChanged = !bytes.Equal(m.lastDhcpHosts, dhcpHosts) ||
+		!bytes.Equal(m.lastHosts, hosts) ||
+		!bytes.Equal(m.lastAddresses, addresses)
+	nftChanged = !bytes.Equal(m.lastNftSets, nftSets)
+	return dnsChanged, nftChanged
+}
+
 func (m *Manager) renderAndReload(force bool) (ReloadStatus, error) {
 	m.reloadMu.Lock()
 	defer m.reloadMu.Unlock()
@@ -326,10 +362,7 @@ func (m *Manager) renderAndReload(force bool) (ReloadStatus, error) {
 	setStatuses := resolveNftablesSets(cfg, overrides)
 	setsNFT := renderNftablesInclude(setStatuses)
 
-	dnsChanged := !fileEquals(m.dnsmasqDhcpHosts, dhcpHostsBytes) ||
-		!fileEquals(m.dnsmasqHosts, hostsBytes) ||
-		!fileEquals(m.dnsmasqAddresses, addressesBytes)
-	nftChanged := !fileEquals(m.nftablesSets, setsNFT)
+	dnsChanged, nftChanged := m.filesMatchLocked(dhcpHostsBytes, hostsBytes, addressesBytes, setsNFT)
 
 	needsRetry := !prevStatus.DnsmasqOK || !prevStatus.NftablesOK
 	if !dnsChanged && !nftChanged && !force && !needsRetry {
@@ -371,10 +404,7 @@ func (m *Manager) applyRenderedOutputs(
 	m.mu.RUnlock()
 	status.LastReloadTime = time.Now()
 
-	dnsChanged := !fileEquals(m.dnsmasqDhcpHosts, dhcpHostsBytes) ||
-		!fileEquals(m.dnsmasqHosts, hostsBytes) ||
-		!fileEquals(m.dnsmasqAddresses, addressesBytes)
-	nftChanged := !fileEquals(m.nftablesSets, setsNFT)
+	dnsChanged, nftChanged := m.filesMatchLocked(dhcpHostsBytes, hostsBytes, addressesBytes, setsNFT)
 
 	if dnsChanged || force || !status.DnsmasqOK {
 		if err := validateDnsmasqFn(dhcpHostsBytes, hostsBytes, addressesBytes); err != nil {
@@ -406,6 +436,9 @@ func (m *Manager) applyRenderedOutputs(
 				} else {
 					status.DnsmasqOK = true
 					status.DnsmasqError = ""
+					m.lastDhcpHosts = bytes.Clone(dhcpHostsBytes)
+					m.lastHosts = bytes.Clone(hostsBytes)
+					m.lastAddresses = bytes.Clone(addressesBytes)
 				}
 			}
 		}
@@ -424,6 +457,7 @@ func (m *Manager) applyRenderedOutputs(
 		} else {
 			status.NftablesOK = true
 			status.NftablesError = ""
+			m.lastNftSets = bytes.Clone(setsNFT)
 		}
 	} else if nftChanged || force || !status.NftablesOK {
 		if _, err := writeIfChanged(m.nftablesSets, setsNFT); err != nil {
@@ -433,7 +467,13 @@ func (m *Manager) applyRenderedOutputs(
 		} else {
 			status.NftablesOK = true
 			status.NftablesError = ""
+			m.lastNftSets = bytes.Clone(setsNFT)
 		}
+	}
+	if status.DnsmasqOK && status.NftablesOK {
+		m.hasFileCache = true
+	} else {
+		m.hasFileCache = false
 	}
 
 	return status

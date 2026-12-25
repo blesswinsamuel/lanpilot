@@ -70,27 +70,49 @@ type cachedUsage struct {
 	data   map[string]*DevicePeriodUsage
 }
 
+type cachedDetailUsage struct {
+	expiry time.Time
+	data   *DevicePeriodUsage
+}
+
 type cachedOverviewUsage struct {
 	expiry time.Time
 	data   *OverviewPeriodUsage
 }
 
 type DB struct {
-	db                 *sql.DB
+	writeDB            *sql.DB
+	readDB             *sql.DB
 	isMemory           bool
 	sampleIntervalBits atomic.Uint64
+	usageGen           atomic.Uint64
 
-	seriesCache map[string]int64
-	seriesMeta  map[int64]seriesMetaInfo
-	cacheMu     sync.RWMutex
-	writeMu     sync.Mutex
+	seriesCache  map[string]int64
+	seriesMeta   map[int64]seriesMetaInfo
+	cacheMu      sync.RWMutex
+	writeMu      sync.Mutex
+	lastSampleTS map[int64]int64 // guarded by writeMu
 
 	usageCacheMu    sync.RWMutex
 	usageCache      map[string]cachedUsage
+	detailCacheMu   sync.RWMutex
+	detailCache     map[string]cachedDetailUsage
 	overviewCacheMu sync.RWMutex
 	overviewCache   map[string]cachedOverviewUsage
 	usageSF         singleflight.Group
+	detailSF        singleflight.Group
 	overviewSF      singleflight.Group
+
+	devicesCacheMu sync.RWMutex
+	devicesCache   []PersistedDevice
+	devicesLoaded  bool
+
+	policyCacheMu      sync.RWMutex
+	overridesCache     []DeviceOverride
+	overridesLoaded    bool
+	nextOverrideExpiry int64
+	schedulesCache     []TagSchedule
+	schedulesLoaded    bool
 
 	workerWG sync.WaitGroup
 }
@@ -99,7 +121,7 @@ func isMemoryDSN(raw string) bool {
 	return raw == ":memory:" || strings.HasPrefix(raw, ":memory:?") || strings.Contains(raw, "mode=memory")
 }
 
-func buildSQLiteDSN(dbPath string) (string, bool) {
+func buildSQLiteDSN(dbPath string, readOnly bool) (string, bool) {
 	isMem := isMemoryDSN(dbPath)
 	base := dbPath
 	q := url.Values{}
@@ -125,14 +147,23 @@ func buildSQLiteDSN(dbPath string) (string, bool) {
 		}
 	}
 
-	addPragma("foreign_keys", "1")
 	addPragma("busy_timeout", "5000")
-	addPragma("cache_size", "-8000")
 	addPragma("temp_store", "MEMORY")
-	if !isMem {
-		addPragma("journal_mode", "WAL")
-		addPragma("synchronous", "NORMAL")
-		addPragma("journal_size_limit", "67108864")
+
+	if readOnly {
+		q.Set("mode", "ro")
+		addPragma("query_only", "1")
+		addPragma("cache_size", "-8000")
+	} else {
+		addPragma("foreign_keys", "1")
+		if !isMem {
+			addPragma("cache_size", "-16000")
+			addPragma("journal_mode", "WAL")
+			addPragma("synchronous", "NORMAL")
+			addPragma("journal_size_limit", "67108864")
+		} else {
+			addPragma("cache_size", "-8000")
+		}
 	}
 
 	encoded := q.Encode()
@@ -143,53 +174,91 @@ func buildSQLiteDSN(dbPath string) (string, bool) {
 }
 
 func Open(dbPath string) (*DB, error) {
-	dsn, isMem := buildSQLiteDSN(dbPath)
+	writeDSN, isMem := buildSQLiteDSN(dbPath, false)
 
-	db, err := sql.Open("sqlite", dsn)
+	writeDB, err := sql.Open("sqlite", writeDSN)
 	if err != nil {
-		return nil, fmt.Errorf("open sqlite db: %w", err)
+		return nil, fmt.Errorf("open sqlite write db: %w", err)
 	}
-
-	// Private :memory: databases are per-connection in SQLite; keep strictly 1 connection.
-	if isMem {
-		db.SetMaxOpenConns(1)
-		db.SetMaxIdleConns(1)
-	} else {
-		db.SetMaxOpenConns(5)
-		db.SetMaxIdleConns(5)
-	}
+	writeDB.SetMaxOpenConns(1)
+	writeDB.SetMaxIdleConns(1)
 
 	subFS, err := fs.Sub(migrationFS, "migrations")
 	if err != nil {
-		db.Close()
+		writeDB.Close()
 		return nil, fmt.Errorf("sub migration fs: %w", err)
 	}
-	provider, err := goose.NewProvider(goose.DialectSQLite3, db, subFS)
+	provider, err := goose.NewProvider(goose.DialectSQLite3, writeDB, subFS)
 	if err != nil {
-		db.Close()
+		writeDB.Close()
 		return nil, fmt.Errorf("create goose provider: %w", err)
 	}
 	if _, err := provider.Up(context.Background()); err != nil {
-		db.Close()
+		writeDB.Close()
 		return nil, fmt.Errorf("run goose migrations: %w", err)
 	}
 
+	readDB := writeDB
+	if !isMem {
+		readDSN, _ := buildSQLiteDSN(dbPath, true)
+		rdb, err := sql.Open("sqlite", readDSN)
+		if err != nil {
+			writeDB.Close()
+			return nil, fmt.Errorf("open sqlite read db: %w", err)
+		}
+		rdb.SetMaxOpenConns(4)
+		rdb.SetMaxIdleConns(4)
+		readDB = rdb
+	}
+
 	t := &DB{
-		db:            db,
+		writeDB:       writeDB,
+		readDB:        readDB,
 		isMemory:      isMem,
 		seriesCache:   make(map[string]int64),
 		seriesMeta:    make(map[int64]seriesMetaInfo),
+		lastSampleTS:  make(map[int64]int64),
 		usageCache:    make(map[string]cachedUsage),
+		detailCache:   make(map[string]cachedDetailUsage),
 		overviewCache: make(map[string]cachedOverviewUsage),
 	}
 	t.SetSampleInterval(15 * time.Second)
 
 	if err := t.loadSeriesCache(); err != nil {
-		db.Close()
+		_ = t.Close()
 		return nil, fmt.Errorf("load series cache: %w", err)
+	}
+	if err := t.loadLastSampleTS(); err != nil {
+		_ = t.Close()
+		return nil, fmt.Errorf("load last sample timestamps: %w", err)
 	}
 
 	return t, nil
+}
+
+func (d *DB) loadLastSampleTS() error {
+	rows, err := d.readDB.Query("SELECT series_id, MAX(timestamp) FROM samples GROUP BY series_id")
+	if err != nil {
+		return err
+	}
+	defer rows.Close()
+
+	tsMap := make(map[int64]int64)
+	for rows.Next() {
+		var sID, maxTS int64
+		if err := rows.Scan(&sID, &maxTS); err != nil {
+			return fmt.Errorf("scan max sample ts: %w", err)
+		}
+		tsMap[sID] = maxTS
+	}
+	if err := rows.Err(); err != nil {
+		return fmt.Errorf("iterate max sample ts: %w", err)
+	}
+
+	d.writeMu.Lock()
+	d.lastSampleTS = tsMap
+	d.writeMu.Unlock()
+	return nil
 }
 
 func (d *DB) SetSampleInterval(interval time.Duration) {
@@ -214,7 +283,18 @@ func (d *DB) Wait() {
 
 func (d *DB) Close() error {
 	d.workerWG.Wait()
-	return d.db.Close()
+	var readErr error
+	if d.readDB != nil && d.readDB != d.writeDB {
+		readErr = d.readDB.Close()
+	}
+	var writeErr error
+	if d.writeDB != nil {
+		writeErr = d.writeDB.Close()
+	}
+	if readErr != nil {
+		return readErr
+	}
+	return writeErr
 }
 
 func canonicalLabels(labels map[string]string) string {
@@ -258,7 +338,7 @@ func parseSeriesMeta(name, labelsJSON string) (seriesMetaInfo, error) {
 }
 
 func (d *DB) loadSeriesCache() error {
-	rows, err := d.db.Query("SELECT id, name, labels_json FROM series")
+	rows, err := d.readDB.Query("SELECT id, name, labels_json FROM series")
 	if err != nil {
 		return err
 	}

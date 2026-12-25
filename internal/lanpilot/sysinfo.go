@@ -3,10 +3,68 @@ package lanpilot
 import (
 	"os"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
+	"sync"
 	"syscall"
+	"time"
+
+	"golang.org/x/sync/singleflight"
 )
+
+type cachedSysHealth struct {
+	expiry time.Time
+	data   SystemHealth
+}
+
+var (
+	sysHealthMu    sync.RWMutex
+	sysHealthCache = map[string]cachedSysHealth{}
+	sysHealthSF    singleflight.Group
+)
+
+// ReadSystemHealthCached returns cached router health for ttl, deduplicating concurrent reads via singleflight.
+func ReadSystemHealthCached(diskPath string, ttl time.Duration) SystemHealth {
+	if ttl <= 0 {
+		return ReadSystemHealth(diskPath)
+	}
+	key := diskPath
+	if key == "" {
+		key = "/"
+	}
+	now := time.Now()
+	sysHealthMu.RLock()
+	if c, ok := sysHealthCache[key]; ok && now.Before(c.expiry) {
+		h := c.data
+		h.Interfaces = slices.Clone(h.Interfaces)
+		sysHealthMu.RUnlock()
+		return h
+	}
+	sysHealthMu.RUnlock()
+
+	res, _, _ := sysHealthSF.Do(key, func() (any, error) {
+		now := time.Now()
+		sysHealthMu.RLock()
+		if c, ok := sysHealthCache[key]; ok && now.Before(c.expiry) {
+			h := c.data
+			h.Interfaces = slices.Clone(h.Interfaces)
+			sysHealthMu.RUnlock()
+			return h, nil
+		}
+		sysHealthMu.RUnlock()
+
+		h := ReadSystemHealth(key)
+		sysHealthMu.Lock()
+		sysHealthCache[key] = cachedSysHealth{expiry: time.Now().Add(ttl), data: h}
+		sysHealthMu.Unlock()
+
+		out := h
+		out.Interfaces = slices.Clone(out.Interfaces)
+		return out, nil
+	})
+	return res.(SystemHealth)
+}
 
 // InterfaceStatus reports basic link state for a Linux network interface.
 type InterfaceStatus struct {

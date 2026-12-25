@@ -24,10 +24,11 @@ struct vlan_hdr {
 };
 
 struct packet_stats_key {
-  __u16 eth_proto;
   __u32 srcip;
   __u32 dstip;
+  __u16 eth_proto;
   __u8 ip_proto;
+  __u8 _pad;
 };
 
 struct packet_stats_value {
@@ -80,75 +81,70 @@ static __always_inline void process_eth(void *packet_stats, void *data, void *da
   if ((void *)eth + sizeof(struct ethhdr) > data_end) {
     return;
   }
-  __u16 eth_proto = bpf_ntohs(eth->h_proto);
+  __be16 eth_proto = eth->h_proto;
   void *l3_data = (void *)eth + sizeof(struct ethhdr);
 
   // Unwrap up to two 802.1Q or 802.1ad (QinQ) VLAN tags
 #pragma unroll
   for (int i = 0; i < 2; i++) {
-    if (eth_proto == ETH_P_8021Q || eth_proto == ETH_P_8021AD) {
+    if (eth_proto == bpf_htons(ETH_P_8021Q) || eth_proto == bpf_htons(ETH_P_8021AD)) {
       struct vlan_hdr *vlan = l3_data;
       if ((void *)vlan + sizeof(struct vlan_hdr) > data_end) {
         return;
       }
-      eth_proto = bpf_ntohs(vlan->h_vlan_encapsulated_proto);
+      eth_proto = vlan->h_vlan_encapsulated_proto;
       l3_data = (void *)vlan + sizeof(struct vlan_hdr);
     }
   }
 
   // Process IPv4 and IPv6
-  switch (eth_proto) {
-    case ETH_P_IP: {
-      struct iphdr *ip = l3_data;
-      if ((void *)ip + sizeof(struct iphdr) > data_end) {
-        return;
-      }
-      if (ip->version != 4 || ip->ihl < 5) {
-        return;
-      }
-      __u32 ip_hdr_len = ((__u32)ip->ihl) * 4;
-      if ((void *)ip + ip_hdr_len > data_end) {
-        return;
-      }
-
-      __u32 ip_saddr = ip->saddr;
-      __u32 ip_daddr = ip->daddr;
-      __u8 ip_proto = ip->protocol;
-
-      if (!is_ip_in_subnet(ip_saddr, lan_subnet_ip, lan_subnet_mask)) {
-        ip_saddr = 0;
-      }
-      if (!is_ip_in_subnet(ip_daddr, lan_subnet_ip, lan_subnet_mask)) {
-        ip_daddr = 0;
-      }
-
-      struct packet_stats_key key;
-      __builtin_memset(&key, 0, sizeof(key));
-      key.eth_proto = eth_proto;
-      key.srcip = ip_saddr;
-      key.dstip = ip_daddr;
-      key.ip_proto = ip_proto;
-
-      update_packet_stats(packet_stats, &key, pkt_len);
-    } break;
-
-    case ETH_P_IPV6: {
-      struct ipv6hdr *ip6 = l3_data;
-      if ((void *)ip6 + sizeof(struct ipv6hdr) > data_end) {
-        return;
-      }
-      struct packet_stats_key key;
-      __builtin_memset(&key, 0, sizeof(key));
-      key.eth_proto = eth_proto;
-      key.srcip = 0;
-      key.dstip = 0;
-      key.ip_proto = ip6->nexthdr;
-
-      update_packet_stats(packet_stats, &key, pkt_len);
-    } break;
-
-    default:
+  if (eth_proto == bpf_htons(ETH_P_IP)) {
+    struct iphdr *ip = l3_data;
+    if ((void *)ip + sizeof(struct iphdr) > data_end) {
       return;
+    }
+    if (ip->version != 4 || ip->ihl < 5) {
+      return;
+    }
+    __u32 ip_hdr_len = ((__u32)ip->ihl) * 4;
+    if ((void *)ip + ip_hdr_len > data_end) {
+      return;
+    }
+
+    __u32 ip_saddr = ip->saddr;
+    __u32 ip_daddr = ip->daddr;
+    __u8 ip_proto = ip->protocol;
+
+    if (!is_ip_in_subnet(ip_saddr, lan_subnet_ip, lan_subnet_mask)) {
+      ip_saddr = 0;
+    }
+    if (!is_ip_in_subnet(ip_daddr, lan_subnet_ip, lan_subnet_mask)) {
+      ip_daddr = 0;
+    }
+
+    struct packet_stats_key key = {
+        .srcip = ip_saddr,
+        .dstip = ip_daddr,
+        .eth_proto = ETH_P_IP,
+        .ip_proto = ip_proto,
+        ._pad = 0,
+    };
+
+    update_packet_stats(packet_stats, &key, pkt_len);
+  } else if (eth_proto == bpf_htons(ETH_P_IPV6)) {
+    struct ipv6hdr *ip6 = l3_data;
+    if ((void *)ip6 + sizeof(struct ipv6hdr) > data_end) {
+      return;
+    }
+    struct packet_stats_key key = {
+        .srcip = 0,
+        .dstip = 0,
+        .eth_proto = ETH_P_IPV6,
+        .ip_proto = ip6->nexthdr,
+        ._pad = 0,
+    };
+
+    update_packet_stats(packet_stats, &key, pkt_len);
   }
 }
 

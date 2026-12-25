@@ -1,7 +1,9 @@
 package tsdb
 
 import (
+	"database/sql"
 	"path/filepath"
+	"strings"
 	"testing"
 	"time"
 )
@@ -295,7 +297,7 @@ func TestDB_MemoryPoolFKsAndRetention(t *testing.T) {
 
 	// Foreign keys must be enforced.
 	var fk int
-	if err := db.db.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
+	if err := db.readDB.QueryRow("PRAGMA foreign_keys").Scan(&fk); err != nil || fk != 1 {
 		t.Fatalf("expected foreign_keys=1, got %d (err=%v)", fk, err)
 	}
 
@@ -328,7 +330,7 @@ func TestDB_MemoryPoolFKsAndRetention(t *testing.T) {
 		t.Fatalf("expected 1 deleted sample, got %d", deleted)
 	}
 	var seriesCount int
-	if err := db.db.QueryRow("SELECT COUNT(*) FROM series").Scan(&seriesCount); err != nil || seriesCount != 0 {
+	if err := db.readDB.QueryRow("SELECT COUNT(*) FROM series").Scan(&seriesCount); err != nil || seriesCount != 0 {
 		t.Fatalf("expected 0 orphan series after purge, got %d (err=%v)", seriesCount, err)
 	}
 
@@ -370,3 +372,224 @@ func TestDB_MemoryPoolFKsAndRetention(t *testing.T) {
 	}
 }
 
+
+func TestTSDB_Migration00002BackfillAndReadOnlyPool(t *testing.T) {
+	tmpDir := t.TempDir()
+	dbPath := filepath.Join(tmpDir, "v1.db")
+
+	// Bootstrap a v1 schema manually with goose_db_version = 1.
+	raw, err := sql.Open("sqlite", dbPath)
+	if err != nil {
+		t.Fatalf("open raw v1 db: %v", err)
+	}
+	v1SQL, err := migrationFS.ReadFile("migrations/00001_init_tsdb.sql")
+	if err != nil {
+		raw.Close()
+		t.Fatalf("read v1 sql: %v", err)
+	}
+	upSQL, _, _ := strings.Cut(string(v1SQL), "-- +goose Down")
+	upSQL = strings.ReplaceAll(upSQL, "-- +goose Up", "")
+	if _, err := raw.Exec(upSQL); err != nil {
+		raw.Close()
+		t.Fatalf("apply v1 schema: %v", err)
+	}
+	if _, err := raw.Exec(`CREATE TABLE goose_db_version (id INTEGER PRIMARY KEY AUTOINCREMENT, version_id INTEGER NOT NULL, is_applied INTEGER NOT NULL, tstamp TIMESTAMP DEFAULT (datetime('now'))); INSERT INTO goose_db_version(version_id, is_applied) VALUES (0, 1), (1, 1);`); err != nil {
+		raw.Close()
+		t.Fatalf("seed goose version: %v", err)
+	}
+	baseTS := int64(1700000000 - (1700000000 % 3600))
+	if _, err := raw.Exec(`INSERT INTO series(id, name, labels_json) VALUES (1, 'device_wan_bytes_rate', '{"direction":"ingress","ip":"10.100.1.9"}')`); err != nil {
+		raw.Close()
+		t.Fatalf("seed series: %v", err)
+	}
+	if _, err := raw.Exec(`INSERT INTO samples(series_id, timestamp, value) VALUES (1, ?, 100), (1, ?, 300), (1, ?, 500)`, baseTS+15, baseTS+30, baseTS+315); err != nil {
+		raw.Close()
+		t.Fatalf("seed samples: %v", err)
+	}
+	raw.Close()
+
+	db, err := Open(dbPath)
+	if err != nil {
+		t.Fatalf("Open (migrating v1->v2) failed: %v", err)
+	}
+	defer db.Close()
+
+	var qo int
+	if err := db.readDB.QueryRow("PRAGMA query_only").Scan(&qo); err != nil || qo != 1 {
+		t.Fatalf("expected readDB query_only=1, got %d (err=%v)", qo, err)
+	}
+
+	var idxCount int
+	if err := db.readDB.QueryRow("SELECT COUNT(*) FROM sqlite_master WHERE type='index' AND name='idx_samples_timestamp'").Scan(&idxCount); err != nil || idxCount != 0 {
+		t.Fatalf("expected idx_samples_timestamp dropped, got %d (err=%v)", idxCount, err)
+	}
+
+	var sum5, min5, max5 float64
+	var cnt5 int
+	if err := db.readDB.QueryRow("SELECT sum_val, count_val, min_val, max_val FROM samples_5m WHERE series_id = 1 AND bucket = ?", baseTS).Scan(&sum5, &cnt5, &min5, &max5); err != nil {
+		t.Fatalf("query samples_5m bucket 0: %v", err)
+	}
+	if sum5 != 400 || cnt5 != 2 || min5 != 100 || max5 != 300 {
+		t.Fatalf("unexpected 5m rollup: sum=%v cnt=%d min=%v max=%v", sum5, cnt5, min5, max5)
+	}
+
+	var sum1h, min1h, max1h float64
+	var cnt1h int
+	if err := db.readDB.QueryRow("SELECT sum_val, count_val, min_val, max_val FROM samples_1h WHERE series_id = 1 AND bucket = ?", baseTS).Scan(&sum1h, &cnt1h, &min1h, &max1h); err != nil {
+		t.Fatalf("query samples_1h: %v", err)
+	}
+	if sum1h != 900 || cnt1h != 3 || min1h != 100 || max1h != 500 {
+		t.Fatalf("unexpected 1h rollup: sum=%v cnt=%d min=%v max=%v", sum1h, cnt1h, min1h, max1h)
+	}
+}
+
+func TestTSDB_RollupExactnessDuplicateAndOutOfOrder(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	base := time.Unix(1700000000-(1700000000%3600), 0)
+	labels := map[string]string{"ip": "10.100.1.20", "direction": "ingress"}
+
+	if err := db.InsertSamples([]Sample{
+		{Metric: MetricDeviceWanBytesRate, Labels: labels, Timestamp: base.Add(15 * time.Second), Value: 100},
+		{Metric: MetricDeviceWanBytesRate, Labels: labels, Timestamp: base.Add(30 * time.Second), Value: 200},
+	}); err != nil {
+		t.Fatalf("initial insert: %v", err)
+	}
+	// Duplicate replacement of base+15s (100 -> 500) + out-of-order insert at base+5s (50).
+	if err := db.InsertSamples([]Sample{
+		{Metric: MetricDeviceWanBytesRate, Labels: labels, Timestamp: base.Add(15 * time.Second), Value: 500},
+		{Metric: MetricDeviceWanBytesRate, Labels: labels, Timestamp: base.Add(5 * time.Second), Value: 50},
+	}); err != nil {
+		t.Fatalf("dup/ooo insert: %v", err)
+	}
+
+	for _, tbl := range []string{"samples_5m", "samples_1h"} {
+		var sum, mn, mx float64
+		var cnt int
+		if err := db.readDB.QueryRow("SELECT sum_val, count_val, min_val, max_val FROM "+tbl+" WHERE bucket = ?", base.Unix()).Scan(&sum, &cnt, &mn, &mx); err != nil {
+			t.Fatalf("query %s: %v", tbl, err)
+		}
+		if sum != 750 || cnt != 3 || mn != 50 || mx != 500 {
+			t.Errorf("%s mismatch: got sum=%v cnt=%d min=%v max=%v, want sum=750 cnt=3 min=50 max=500", tbl, sum, cnt, mn, mx)
+		}
+	}
+}
+
+func TestTSDB_TieredRetentionAndSummaryDetailUsage(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+	db.SetSampleInterval(15 * time.Second)
+
+	now := time.Now().Truncate(time.Hour)
+	old := now.Add(-3 * 24 * time.Hour)
+	recent := now.Add(-15 * time.Minute)
+	ip := "10.100.1.42"
+
+	samples := []Sample{
+		{Metric: MetricDeviceWanBytesRate, Labels: map[string]string{"ip": ip, "direction": "ingress"}, Timestamp: old, Value: 100},
+		{Metric: MetricDeviceProtocolBytesRate, Labels: map[string]string{"ip": ip, "protocol": "TCP", "direction": "ingress"}, Timestamp: old, Value: 80},
+		{Metric: MetricDevicePeerBytesRate, Labels: map[string]string{"ip": ip, "peer_ip": "10.100.1.1", "direction": "egress"}, Timestamp: old, Value: 20},
+		{Metric: MetricDeviceWanBytesRate, Labels: map[string]string{"ip": ip, "direction": "ingress"}, Timestamp: recent, Value: 200},
+		{Metric: MetricDeviceProtocolBytesRate, Labels: map[string]string{"ip": ip, "protocol": "TCP", "direction": "ingress"}, Timestamp: recent, Value: 120},
+	}
+	if err := db.InsertSamples(samples); err != nil {
+		t.Fatalf("InsertSamples: %v", err)
+	}
+
+	// Retention 7d should delete raw rows >24h old (3 rows) while keeping rollups.
+	deleted, err := db.PurgeOlderThan(7 * 24 * time.Hour)
+	if err != nil {
+		t.Fatalf("PurgeOlderThan(7d): %v", err)
+	}
+	if deleted != 3 {
+		t.Fatalf("expected 3 old raw samples purged, got %d", deleted)
+	}
+
+	// 7d summary excludes protocols & peers.
+	sumMap, err := db.GetDeviceSummaryUsageByPeriod(old.Add(-time.Hour).Unix(), now.Unix())
+	if err != nil {
+		t.Fatalf("GetDeviceSummaryUsageByPeriod: %v", err)
+	}
+	s := sumMap[ip]
+	if s == nil || s.WanDownloadBytes != 4500 {
+		t.Fatalf("expected WanDownloadBytes=4500 (300*15s), got %+v", s)
+	}
+	if len(s.Protocols) != 0 || len(s.Peers) != 0 {
+		t.Errorf("summary usage should omit protocols/peers, got %+v", s)
+	}
+
+	// 7d detail includes protocols & peers.
+	det, err := db.GetDeviceDetailUsageByPeriod(ip, old.Add(-time.Hour).Unix(), now.Unix())
+	if err != nil {
+		t.Fatalf("GetDeviceDetailUsageByPeriod: %v", err)
+	}
+	if det == nil || det.WanDownloadBytes != 4500 {
+		t.Fatalf("expected detail WanDownloadBytes=4500, got %+v", det)
+	}
+	if det.Protocols["TCP"] == nil || det.Protocols["TCP"].DownloadBytes != 3000 {
+		t.Errorf("unexpected TCP protocol usage: %+v", det.Protocols)
+	}
+	if det.Peers["10.100.1.1"] == nil || det.Peers["10.100.1.1"].BytesSent != 300 {
+		t.Errorf("unexpected peer usage: %+v", det.Peers)
+	}
+
+	// QueryRanges falls back to samples_5m for >24h window even when stepSeconds < 300.
+	qr, err := db.QueryRanges([]TimeSeriesQuerySpec{{MetricName: MetricDeviceWanBytesRate, MatchLabels: map[string]string{"ip": ip}}}, old.Add(-time.Hour), now, 60)
+	if err != nil {
+		t.Fatalf("QueryRanges fallback: %v", err)
+	}
+	if len(qr) != 1 || len(qr[0].Points) < 2 {
+		t.Fatalf("expected >=2 rollup points from samples_5m fallback, got %+v", qr)
+	}
+
+	// QueryRanges on 1h step reads samples_1h.
+	qr1h, err := db.QueryRanges([]TimeSeriesQuerySpec{{MetricName: MetricDeviceWanBytesRate, MatchLabels: map[string]string{"ip": ip}}}, old.Add(-time.Hour), now, 3600)
+	if err != nil {
+		t.Fatalf("QueryRanges 1h: %v", err)
+	}
+	if len(qr1h) != 1 || len(qr1h[0].Points) < 2 {
+		t.Fatalf("expected >=2 points from samples_1h, got %+v", qr1h)
+	}
+}
+
+func TestTSDB_OverrideExpiryCache(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open: %v", err)
+	}
+	defer db.Close()
+
+	now := time.Now()
+	if db.HasExpiredOverrides(now) {
+		t.Fatalf("expected no expired overrides initially")
+	}
+
+	if _, err := db.CreateOverride(DeviceOverride{
+		MAC:       "aa:bb:cc:dd:ee:01",
+		Tag:       "paused",
+		Action:    "add",
+		ExpiresAt: now.Add(time.Minute),
+	}); err != nil {
+		t.Fatalf("CreateOverride: %v", err)
+	}
+	if db.HasExpiredOverrides(now) {
+		t.Errorf("expected not expired at now")
+	}
+	if !db.HasExpiredOverrides(now.Add(2 * time.Minute)) {
+		t.Errorf("expected expired at now+2m")
+	}
+	n, err := db.PurgeExpiredOverrides(now.Add(2 * time.Minute))
+	if err != nil || n != 1 {
+		t.Fatalf("expected 1 purged override, got %d (err=%v)", n, err)
+	}
+	if db.HasExpiredOverrides(now.Add(2 * time.Minute)) {
+		t.Errorf("expected no expired overrides after purge")
+	}
+}

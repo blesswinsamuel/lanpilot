@@ -13,17 +13,9 @@ schema = 3
     version = 'v1.0.1'
     hash = 'sha256-yuvxYYngpfVkUg9yAmG99IUVmADTQA0tMbBXe0Fq0Mc='
 
-  [mod.'github.com/endobit/oui']
-    version = 'v0.7.0'
-    hash = 'sha256-KV5KXtEoU+LsGdLH6zZu25eeIE9XcZ+TxE8vuUibEQs='
-
   [mod.'github.com/fsnotify/fsnotify']
     version = 'v1.10.1'
     hash = 'sha256-6LBLgsh4nKkMpgRKVsYFEaGDSU1fncBcWVSjKBdfgjU='
-
-  [mod.'github.com/google/gopacket']
-    version = 'v1.1.19'
-    hash = 'sha256-EueA6b+c7SWJjII3HiFnMMKj3mIbAdzboJo6HBZnkkc='
 
   [mod.'github.com/google/uuid']
     version = 'v1.6.0'

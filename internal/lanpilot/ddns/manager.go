@@ -250,6 +250,12 @@ func (m *Manager) recordFailure(errMsg string) {
 	log.Printf("DDNS sync failed: %s", errMsg)
 }
 
+func (m *Manager) GetSummary() (enabled bool, status string) {
+	m.stateMu.RLock()
+	defer m.stateMu.RUnlock()
+	return m.cfg.Enabled, m.lastSyncStatus
+}
+
 func (m *Manager) GetStatus(ctx context.Context) (*Status, error) {
 	m.stateMu.RLock()
 	st := &Status{

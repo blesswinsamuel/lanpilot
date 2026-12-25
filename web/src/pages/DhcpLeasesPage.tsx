@@ -60,7 +60,7 @@ export function DhcpLeasesPage() {
     )
   }
 
-  const dynamicCount = leases.filter((l) => !l.isConfigured).length
+  const dynamicCount = useMemo(() => leases.filter((l) => !l.isConfigured).length, [leases])
 
   return (
     <div className="space-y-5">

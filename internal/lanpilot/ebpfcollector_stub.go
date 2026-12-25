@@ -9,12 +9,11 @@ import (
 )
 
 type ebpfCollectorPacketStatsKey struct {
-	EthProto uint16
-	_        [2]byte
 	Srcip    uint32
 	Dstip    uint32
+	EthProto uint16
 	IpProto  uint8
-	_        [3]byte
+	Pad      uint8
 }
 
 type ebpfCollectorPacketStatsValue struct {

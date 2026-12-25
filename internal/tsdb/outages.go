@@ -18,7 +18,7 @@ func (d *DB) RecordOutageStart(status, reason string, startTime time.Time) (int6
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	res, err := d.db.Exec(
+	res, err := d.writeDB.Exec(
 		"INSERT INTO internet_outages(start_time, status, reason) VALUES(?, ?, ?)",
 		startTime.Unix(), status, reason,
 	)
@@ -33,7 +33,7 @@ func (d *DB) RecordOutageEnd(id int64, endTime time.Time) error {
 	defer d.writeMu.Unlock()
 
 	endUnix := endTime.Unix()
-	res, err := d.db.Exec(
+	res, err := d.writeDB.Exec(
 		"UPDATE internet_outages SET end_time = ?, duration_seconds = MAX(0, ? - start_time) WHERE id = ?",
 		endUnix, endUnix, id,
 	)
@@ -57,7 +57,7 @@ func (d *DB) GetRecentOutages(limit int) ([]OutageRecord, error) {
 	if limit > 500 {
 		limit = 500
 	}
-	rows, err := d.db.Query(
+	rows, err := d.readDB.Query(
 		"SELECT id, start_time, end_time, duration_seconds, status, reason FROM internet_outages ORDER BY start_time DESC LIMIT ?",
 		limit,
 	)

@@ -2,14 +2,21 @@ package tsdb
 
 import (
 	"database/sql"
+	"errors"
 	"fmt"
+	"slices"
 	"strings"
 	"time"
 )
 
 const (
-	sqlInChunkSize = 500
-	maxUsageCache  = 64
+	sqlInChunkSize   = 500
+	maxUsageCache    = 64
+	maxDetailCache   = 128
+	bucket5mSeconds  = int64(300)
+	bucket1hSeconds  = int64(3600)
+	rawQueryMargin   = int64(60)
+	rawUsageMaxAge   = 23 * time.Hour
 )
 
 func (d *DB) InsertSamples(samples []Sample) error {
@@ -20,7 +27,7 @@ func (d *DB) InsertSamples(samples []Sample) error {
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
 
-	tx, err := d.db.Begin()
+	tx, err := d.writeDB.Begin()
 	if err != nil {
 		return fmt.Errorf("begin tx: %w", err)
 	}
@@ -74,19 +81,143 @@ func (d *DB) InsertSamples(samples []Sample) error {
 		return id, nil
 	}
 
-	stmt, err := tx.Prepare("INSERT OR REPLACE INTO samples(series_id, timestamp, value) VALUES(?, ?, ?)")
+	stmtRaw, err := tx.Prepare("INSERT OR REPLACE INTO samples(series_id, timestamp, value) VALUES(?, ?, ?)")
 	if err != nil {
-		return fmt.Errorf("prepare insert: %w", err)
+		return fmt.Errorf("prepare raw insert: %w", err)
 	}
-	defer stmt.Close()
+	defer stmtRaw.Close()
+
+	stmt5m, err := tx.Prepare(`
+		INSERT INTO samples_5m(series_id, bucket, sum_val, count_val, min_val, max_val)
+		VALUES(?, ?, ?, 1, ?, ?)
+		ON CONFLICT(series_id, bucket) DO UPDATE SET
+			sum_val = sum_val + excluded.sum_val,
+			count_val = count_val + 1,
+			min_val = MIN(min_val, excluded.min_val),
+			max_val = MAX(max_val, excluded.max_val)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare 5m insert: %w", err)
+	}
+	defer stmt5m.Close()
+
+	stmt1h, err := tx.Prepare(`
+		INSERT INTO samples_1h(series_id, bucket, sum_val, count_val, min_val, max_val)
+		VALUES(?, ?, ?, 1, ?, ?)
+		ON CONFLICT(series_id, bucket) DO UPDATE SET
+			sum_val = sum_val + excluded.sum_val,
+			count_val = count_val + 1,
+			min_val = MIN(min_val, excluded.min_val),
+			max_val = MAX(max_val, excluded.max_val)
+	`)
+	if err != nil {
+		return fmt.Errorf("prepare 1h insert: %w", err)
+	}
+	defer stmt1h.Close()
+
+	// Lazy-prepared statements used only on duplicate/out-of-order writes.
+	var stmtCheck *sql.Stmt
+	var stmtRecomp5m *sql.Stmt
+	var stmtRecomp1h *sql.Stmt
+	defer func() {
+		if stmtCheck != nil {
+			stmtCheck.Close()
+		}
+		if stmtRecomp5m != nil {
+			stmtRecomp5m.Close()
+		}
+		if stmtRecomp1h != nil {
+			stmtRecomp1h.Close()
+		}
+	}()
+
+	pendingMaxTS := make(map[int64]int64)
 
 	for _, s := range samples {
 		seriesID, err := resolveSeriesID(s.Metric, s.Labels)
 		if err != nil {
 			return err
 		}
-		if _, err := stmt.Exec(seriesID, s.Timestamp.Unix(), s.Value); err != nil {
-			return fmt.Errorf("exec insert: %w", err)
+		ts := s.Timestamp.Unix()
+		val := s.Value
+		b5 := (ts / bucket5mSeconds) * bucket5mSeconds
+		b1h := (ts / bucket1hSeconds) * bucket1hSeconds
+
+		lastTS, hasLast := pendingMaxTS[seriesID]
+		if !hasLast {
+			lastTS, hasLast = d.lastSampleTS[seriesID]
+		}
+
+		if !hasLast || ts > lastTS {
+			if _, err := stmtRaw.Exec(seriesID, ts, val); err != nil {
+				return fmt.Errorf("exec raw insert: %w", err)
+			}
+			if _, err := stmt5m.Exec(seriesID, b5, val, val, val); err != nil {
+				return fmt.Errorf("exec 5m upsert: %w", err)
+			}
+			if _, err := stmt1h.Exec(seriesID, b1h, val, val, val); err != nil {
+				return fmt.Errorf("exec 1h upsert: %w", err)
+			}
+			pendingMaxTS[seriesID] = ts
+			continue
+		}
+
+		// Slow path: duplicate or out-of-order timestamp.
+		if stmtCheck == nil {
+			stmtCheck, err = tx.Prepare("SELECT value FROM samples WHERE series_id = ? AND timestamp = ?")
+			if err != nil {
+				return fmt.Errorf("prepare check existing: %w", err)
+			}
+		}
+		var prevVal float64
+		checkErr := stmtCheck.QueryRow(seriesID, ts).Scan(&prevVal)
+		if checkErr != nil && !errors.Is(checkErr, sql.ErrNoRows) {
+			return fmt.Errorf("check existing sample: %w", checkErr)
+		}
+
+		if _, err := stmtRaw.Exec(seriesID, ts, val); err != nil {
+			return fmt.Errorf("exec raw replace: %w", err)
+		}
+
+		if errors.Is(checkErr, sql.ErrNoRows) {
+			// Out-of-order new point: additive rollup update is exact.
+			if _, err := stmt5m.Exec(seriesID, b5, val, val, val); err != nil {
+				return fmt.Errorf("exec 5m upsert (ooo): %w", err)
+			}
+			if _, err := stmt1h.Exec(seriesID, b1h, val, val, val); err != nil {
+				return fmt.Errorf("exec 1h upsert (ooo): %w", err)
+			}
+			continue
+		}
+
+		// Duplicate timestamp replacement: recompute affected 5m and 1h buckets cleanly.
+		if stmtRecomp5m == nil {
+			stmtRecomp5m, err = tx.Prepare(`
+				INSERT OR REPLACE INTO samples_5m(series_id, bucket, sum_val, count_val, min_val, max_val)
+				SELECT series_id, ?, SUM(value), COUNT(*), MIN(value), MAX(value)
+				FROM samples
+				WHERE series_id = ? AND timestamp >= ? AND timestamp < ?
+				GROUP BY series_id
+			`)
+			if err != nil {
+				return fmt.Errorf("prepare recompute 5m: %w", err)
+			}
+			stmtRecomp1h, err = tx.Prepare(`
+				INSERT OR REPLACE INTO samples_1h(series_id, bucket, sum_val, count_val, min_val, max_val)
+				SELECT series_id, ?, SUM(sum_val), SUM(count_val), MIN(min_val), MAX(max_val)
+				FROM samples_5m
+				WHERE series_id = ? AND bucket >= ? AND bucket < ?
+				GROUP BY series_id
+			`)
+			if err != nil {
+				return fmt.Errorf("prepare recompute 1h: %w", err)
+			}
+		}
+		if _, err := stmtRecomp5m.Exec(b5, seriesID, b5, b5+bucket5mSeconds); err != nil {
+			return fmt.Errorf("recompute 5m bucket: %w", err)
+		}
+		if _, err := stmtRecomp1h.Exec(b1h, seriesID, b1h, b1h+bucket1hSeconds); err != nil {
+			return fmt.Errorf("recompute 1h bucket: %w", err)
 		}
 	}
 
@@ -102,6 +233,12 @@ func (d *DB) InsertSamples(samples []Sample) error {
 		}
 		d.cacheMu.Unlock()
 	}
+	for sID, ts := range pendingMaxTS {
+		if ts > d.lastSampleTS[sID] {
+			d.lastSampleTS[sID] = ts
+		}
+	}
+	d.usageGen.Add(1)
 
 	return nil
 }
@@ -179,37 +316,88 @@ func (d *DB) QueryRanges(queries []TimeSeriesQuerySpec, from, to time.Time, step
 			Points:     make([]TimeSeriesPoint, 0),
 		}
 	}
+	slices.Sort(allIDs)
+
+	rawCutoff := time.Now().Unix() - int64(defaultRawRetention.Seconds()) + rawQueryMargin
+	var table string
+	var bucketWidth int64
+	switch {
+	case stepSeconds >= int(bucket1hSeconds) && stepSeconds%int(bucket1hSeconds) == 0:
+		table = "samples_1h"
+		bucketWidth = bucket1hSeconds
+	case (stepSeconds >= int(bucket5mSeconds) && stepSeconds%int(bucket5mSeconds) == 0) || fromUnix < rawCutoff:
+		table = "samples_5m"
+		bucketWidth = bucket5mSeconds
+	default:
+		table = "samples"
+	}
 
 	for start := 0; start < len(allIDs); start += sqlInChunkSize {
-		end := start + sqlInChunkSize
-		if end > len(allIDs) {
-			end = len(allIDs)
-		}
+		end := min(start+sqlInChunkSize, len(allIDs))
 		chunk := allIDs[start:end]
 		placeholders := make([]string, len(chunk))
-		args := make([]any, 0, 4+len(chunk))
-		args = append(args, stepSeconds, stepSeconds)
-		for i, id := range chunk {
-			placeholders[i] = "?"
-			args = append(args, id)
+		var q string
+		var args []any
+
+		if bucketWidth > 0 {
+			outStep := max(stepSeconds, int(bucketWidth))
+			qFrom := (fromUnix / bucketWidth) * bucketWidth
+			args = make([]any, 0, 4+len(chunk))
+			if outStep == int(bucketWidth) {
+				for i, id := range chunk {
+					placeholders[i] = "?"
+					args = append(args, id)
+				}
+				args = append(args, qFrom, toUnix)
+				q = fmt.Sprintf(`
+					SELECT series_id, bucket, sum_val / count_val, min_val, max_val
+					FROM %s
+					WHERE series_id IN (%s) AND bucket >= ? AND bucket <= ?
+					ORDER BY series_id, bucket ASC
+				`, table, strings.Join(placeholders, ","))
+			} else {
+				args = append(args, outStep, outStep)
+				for i, id := range chunk {
+					placeholders[i] = "?"
+					args = append(args, id)
+				}
+				args = append(args, qFrom, toUnix)
+				q = fmt.Sprintf(`
+					SELECT series_id,
+					       (bucket / ?) * ? AS out_bucket,
+					       SUM(sum_val) / SUM(count_val),
+					       MIN(min_val),
+					       MAX(max_val)
+					FROM %s
+					WHERE series_id IN (%s) AND bucket >= ? AND bucket <= ?
+					GROUP BY series_id, out_bucket
+					ORDER BY series_id, out_bucket ASC
+				`, table, strings.Join(placeholders, ","))
+			}
+		} else {
+			args = make([]any, 0, 4+len(chunk))
+			args = append(args, stepSeconds, stepSeconds)
+			for i, id := range chunk {
+				placeholders[i] = "?"
+				args = append(args, id)
+			}
+			args = append(args, fromUnix, toUnix)
+			q = fmt.Sprintf(`
+				SELECT series_id,
+				       (timestamp / ?) * ? AS bucket,
+				       AVG(value),
+				       MIN(value),
+				       MAX(value)
+				FROM samples
+				WHERE series_id IN (%s) AND timestamp >= ? AND timestamp <= ?
+				GROUP BY series_id, bucket
+				ORDER BY series_id, bucket ASC
+			`, strings.Join(placeholders, ","))
 		}
-		args = append(args, fromUnix, toUnix)
 
-		q := fmt.Sprintf(`
-		SELECT series_id,
-		       (timestamp / ?) * ? AS bucket,
-		       AVG(value),
-		       MIN(value),
-		       MAX(value)
-		FROM samples
-		WHERE series_id IN (%s) AND timestamp >= ? AND timestamp <= ?
-		GROUP BY series_id, bucket
-		ORDER BY series_id, bucket ASC
-		`, strings.Join(placeholders, ","))
-
-		rows, err := d.db.Query(q, args...)
+		rows, err := d.readDB.Query(q, args...)
 		if err != nil {
-			return nil, fmt.Errorf("query samples: %w", err)
+			return nil, fmt.Errorf("query %s: %w", table, err)
 		}
 		for rows.Next() {
 			var sID int64
@@ -238,6 +426,101 @@ func (d *DB) QueryRanges(queries []TimeSeriesQuerySpec, from, to time.Time, step
 
 func (d *DB) QueryRange(metric string, matchLabels map[string]string, from, to time.Time, stepSeconds int) ([]TimeSeriesResult, error) {
 	return d.QueryRanges([]TimeSeriesQuerySpec{{MetricName: metric, MatchLabels: matchLabels}}, from, to, stepSeconds)
+}
+
+func (d *DB) sumSeriesTable(table, col, tsCol string, ids []int64, fromUnix, toUnix int64, strictEnd bool, out map[int64]float64) error {
+	if len(ids) == 0 || fromUnix > toUnix || (strictEnd && fromUnix >= toUnix) {
+		return nil
+	}
+	endOp := "<="
+	if strictEnd {
+		endOp = "<"
+	}
+
+	for start := 0; start < len(ids); start += sqlInChunkSize {
+		end := min(start+sqlInChunkSize, len(ids))
+		chunk := ids[start:end]
+		placeholders := make([]string, len(chunk))
+		args := make([]any, 0, len(chunk)+2)
+		for i, id := range chunk {
+			placeholders[i] = "?"
+			args = append(args, id)
+		}
+		args = append(args, fromUnix, toUnix)
+
+		q := fmt.Sprintf(
+			"SELECT series_id, SUM(%s) FROM %s WHERE series_id IN (%s) AND %s >= ? AND %s %s ? GROUP BY series_id",
+			col, table, strings.Join(placeholders, ","), tsCol, tsCol, endOp,
+		)
+		rows, err := d.readDB.Query(q, args...)
+		if err != nil {
+			return fmt.Errorf("sum %s: %w", table, err)
+		}
+		for rows.Next() {
+			var sID int64
+			var sum sql.NullFloat64
+			if err := rows.Scan(&sID, &sum); err != nil {
+				rows.Close()
+				return fmt.Errorf("scan sum %s: %w", table, err)
+			}
+			if sum.Valid && sum.Float64 > 0 {
+				out[sID] += sum.Float64
+			}
+		}
+		err = rows.Err()
+		rows.Close()
+		if err != nil {
+			return fmt.Errorf("iterate sum %s: %w", table, err)
+		}
+	}
+	return nil
+}
+
+// sumSeriesRange aggregates SUM(value) across [fromUnix, toUnix] using raw samples
+// for <=1h recent windows, samples_5m for <=1d windows, and samples_1h + samples_5m edges for >1d.
+func (d *DB) sumSeriesRange(ids []int64, fromUnix, toUnix int64) (map[int64]float64, error) {
+	out := make(map[int64]float64, len(ids))
+	if len(ids) == 0 || fromUnix > toUnix {
+		return out, nil
+	}
+	slices.Sort(ids)
+
+	span := toUnix - fromUnix
+	if span <= bucket1hSeconds && fromUnix >= time.Now().Unix()-int64(rawUsageMaxAge.Seconds()) {
+		if err := d.sumSeriesTable("samples", "value", "timestamp", ids, fromUnix, toUnix, false, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
+	bFrom := (fromUnix / bucket5mSeconds) * bucket5mSeconds
+	if span <= 86400 {
+		if err := d.sumSeriesTable("samples_5m", "sum_val", "bucket", ids, bFrom, toUnix, false, out); err != nil {
+			return nil, err
+		}
+		return out, nil
+	}
+
+	hStart := ((fromUnix + bucket1hSeconds - 1) / bucket1hSeconds) * bucket1hSeconds
+	hEnd := (toUnix / bucket1hSeconds) * bucket1hSeconds
+	if hStart < hEnd {
+		if err := d.sumSeriesTable("samples_1h", "sum_val", "bucket", ids, hStart, hEnd, true, out); err != nil {
+			return nil, err
+		}
+		if bFrom < hStart {
+			if err := d.sumSeriesTable("samples_5m", "sum_val", "bucket", ids, bFrom, hStart, true, out); err != nil {
+				return nil, err
+			}
+		}
+		if err := d.sumSeriesTable("samples_5m", "sum_val", "bucket", ids, hEnd, toUnix, false, out); err != nil {
+			return nil, err
+		}
+	} else {
+		if err := d.sumSeriesTable("samples_5m", "sum_val", "bucket", ids, bFrom, toUnix, false, out); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
 }
 
 type ProtocolPeriodUsage struct {
@@ -270,35 +553,42 @@ type OverviewPeriodUsage struct {
 	LanUploadBytes     uint64
 }
 
+func cloneDeviceUsage(u *DevicePeriodUsage) *DevicePeriodUsage {
+	if u == nil {
+		return nil
+	}
+	cp := &DevicePeriodUsage{
+		DownloadBytes:    u.DownloadBytes,
+		UploadBytes:      u.UploadBytes,
+		WanDownloadBytes: u.WanDownloadBytes,
+		WanUploadBytes:   u.WanUploadBytes,
+		LanDownloadBytes: u.LanDownloadBytes,
+		LanUploadBytes:   u.LanUploadBytes,
+	}
+	if len(u.Protocols) > 0 {
+		cp.Protocols = make(map[string]*ProtocolPeriodUsage, len(u.Protocols))
+		for k, v := range u.Protocols {
+			vc := *v
+			cp.Protocols[k] = &vc
+		}
+	}
+	if len(u.Peers) > 0 {
+		cp.Peers = make(map[string]*PeerPeriodUsage, len(u.Peers))
+		for k, v := range u.Peers {
+			vc := *v
+			cp.Peers[k] = &vc
+		}
+	}
+	return cp
+}
+
 func cloneDeviceUsageMap(src map[string]*DevicePeriodUsage) map[string]*DevicePeriodUsage {
 	out := make(map[string]*DevicePeriodUsage, len(src))
 	for ip, u := range src {
 		if u == nil {
 			continue
 		}
-		cp := &DevicePeriodUsage{
-			DownloadBytes:    u.DownloadBytes,
-			UploadBytes:      u.UploadBytes,
-			WanDownloadBytes: u.WanDownloadBytes,
-			WanUploadBytes:   u.WanUploadBytes,
-			LanDownloadBytes: u.LanDownloadBytes,
-			LanUploadBytes:   u.LanUploadBytes,
-		}
-		if len(u.Protocols) > 0 {
-			cp.Protocols = make(map[string]*ProtocolPeriodUsage, len(u.Protocols))
-			for k, v := range u.Protocols {
-				vc := *v
-				cp.Protocols[k] = &vc
-			}
-		}
-		if len(u.Peers) > 0 {
-			cp.Peers = make(map[string]*PeerPeriodUsage, len(u.Peers))
-			for k, v := range u.Peers {
-				vc := *v
-				cp.Peers[k] = &vc
-			}
-		}
-		out[ip] = cp
+		out[ip] = cloneDeviceUsage(u)
 	}
 	return out
 }
@@ -313,7 +603,6 @@ func evictExpiredOrOldest[V any](m map[string]V, maxLen int, isExpired func(V) b
 		}
 	}
 	if len(m) >= maxLen {
-		// Drop arbitrary oldest-batch entries rather than clearing everything (avoids stampede).
 		target := len(m) / 4
 		for k := range m {
 			delete(m, k)
@@ -325,13 +614,33 @@ func evictExpiredOrOldest[V any](m map[string]V, maxLen int, isExpired func(V) b
 	}
 }
 
-func (d *DB) GetDeviceUsageByPeriod(fromUnix, toUnix int64) (map[string]*DevicePeriodUsage, error) {
-	now := time.Now().Unix()
-	isLive := (now-toUnix) >= -10 && (now-toUnix) <= 60
+func (d *DB) isLiveWindow(toUnix int64) bool {
+	diff := time.Now().Unix() - toUnix
+	return diff >= -10 && diff <= 60
+}
 
-	cacheKey := fmt.Sprintf("hist:%d:%d", fromUnix, toUnix)
+// GetDeviceSummaryUsageByPeriod returns WAN/LAN/total byte totals per device IP
+// (omitting protocol and peer breakdowns for fast bulk listing).
+func (d *DB) GetDeviceSummaryUsageByPeriod(fromUnix, toUnix int64) (map[string]*DevicePeriodUsage, error) {
+	return d.getDeviceUsageCached(fromUnix, toUnix, false)
+}
+
+// GetDeviceUsageByPeriod returns full byte totals (including protocols and peers) per device IP.
+func (d *DB) GetDeviceUsageByPeriod(fromUnix, toUnix int64) (map[string]*DevicePeriodUsage, error) {
+	return d.getDeviceUsageCached(fromUnix, toUnix, true)
+}
+
+func (d *DB) getDeviceUsageCached(fromUnix, toUnix int64, includeDetails bool) (map[string]*DevicePeriodUsage, error) {
+	isLive := d.isLiveWindow(toUnix)
+	scope := "sum"
+	if includeDetails {
+		scope = "full"
+	}
+	var cacheKey string
 	if isLive {
-		cacheKey = fmt.Sprintf("live:%d", toUnix-fromUnix)
+		cacheKey = fmt.Sprintf("%s:live:%d:%d", scope, toUnix-fromUnix, d.usageGen.Load())
+	} else {
+		cacheKey = fmt.Sprintf("%s:hist:%d:%d", scope, fromUnix, toUnix)
 	}
 
 	d.usageCacheMu.RLock()
@@ -351,7 +660,7 @@ func (d *DB) GetDeviceUsageByPeriod(fromUnix, toUnix int64) (map[string]*DeviceP
 		}
 		d.usageCacheMu.RUnlock()
 
-		usage, err := d.calculateDeviceUsage(fromUnix, toUnix)
+		usage, err := d.calculateDeviceUsage(fromUnix, toUnix, includeDetails, "")
 		if err != nil {
 			return nil, err
 		}
@@ -376,56 +685,111 @@ func (d *DB) GetDeviceUsageByPeriod(fromUnix, toUnix int64) (map[string]*DeviceP
 	return res.(map[string]*DevicePeriodUsage), nil
 }
 
-func (d *DB) calculateDeviceUsage(fromUnix, toUnix int64) (map[string]*DevicePeriodUsage, error) {
-	q := `
-	SELECT s.id, SUM(sm.value)
-	FROM series s
-	JOIN samples sm ON sm.series_id = s.id
-	WHERE s.name IN (?, ?, ?, ?, ?)
-	  AND sm.timestamp >= ? AND sm.timestamp <= ?
-	GROUP BY s.id
-	`
-	rows, err := d.db.Query(
-		q,
-		MetricDeviceTrafficBytesRate,
-		MetricDeviceWanBytesRate,
-		MetricDeviceLanBytesRate,
-		MetricDeviceProtocolBytesRate,
-		MetricDevicePeerBytesRate,
-		fromUnix, toUnix,
-	)
+// GetDeviceDetailUsageByPeriod returns full byte totals (including protocols and peers)
+// for a single device IP.
+func (d *DB) GetDeviceDetailUsageByPeriod(ip string, fromUnix, toUnix int64) (*DevicePeriodUsage, error) {
+	if ip == "" {
+		return nil, nil
+	}
+	isLive := d.isLiveWindow(toUnix)
+	var cacheKey string
+	if isLive {
+		cacheKey = fmt.Sprintf("dev_live:%s:%d:%d", ip, toUnix-fromUnix, d.usageGen.Load())
+	} else {
+		cacheKey = fmt.Sprintf("dev_hist:%s:%d:%d", ip, fromUnix, toUnix)
+	}
+
+	d.detailCacheMu.RLock()
+	if cu, ok := d.detailCache[cacheKey]; ok && time.Now().Before(cu.expiry) {
+		copied := cloneDeviceUsage(cu.data)
+		d.detailCacheMu.RUnlock()
+		return copied, nil
+	}
+	d.detailCacheMu.RUnlock()
+
+	res, err, _ := d.detailSF.Do(cacheKey, func() (any, error) {
+		d.detailCacheMu.RLock()
+		if cu, ok := d.detailCache[cacheKey]; ok && time.Now().Before(cu.expiry) {
+			copied := cloneDeviceUsage(cu.data)
+			d.detailCacheMu.RUnlock()
+			return copied, nil
+		}
+		d.detailCacheMu.RUnlock()
+
+		usageMap, err := d.calculateDeviceUsage(fromUnix, toUnix, true, ip)
+		if err != nil {
+			return nil, err
+		}
+		u := usageMap[ip]
+
+		ttl := 15 * time.Second
+		if !isLive {
+			ttl = 5 * time.Minute
+		}
+		nowTime := time.Now()
+		d.detailCacheMu.Lock()
+		evictExpiredOrOldest(d.detailCache, maxDetailCache, func(c cachedDetailUsage) bool {
+			return !nowTime.Before(c.expiry)
+		})
+		d.detailCache[cacheKey] = cachedDetailUsage{expiry: nowTime.Add(ttl), data: u}
+		d.detailCacheMu.Unlock()
+
+		return cloneDeviceUsage(u), nil
+	})
 	if err != nil {
 		return nil, err
 	}
-	defer rows.Close()
+	if res == nil {
+		return nil, nil
+	}
+	return res.(*DevicePeriodUsage), nil
+}
+
+func (d *DB) calculateDeviceUsage(fromUnix, toUnix int64, includeDetails bool, onlyIP string) (map[string]*DevicePeriodUsage, error) {
+	var ids []int64
+	metaByID := make(map[int64]seriesMetaInfo)
+
+	d.cacheMu.RLock()
+	for id, meta := range d.seriesMeta {
+		if meta.IP == "" {
+			continue
+		}
+		if onlyIP != "" && meta.IP != onlyIP {
+			continue
+		}
+		switch meta.Name {
+		case MetricDeviceTrafficBytesRate, MetricDeviceWanBytesRate, MetricDeviceLanBytesRate:
+			ids = append(ids, id)
+			metaByID[id] = meta
+		case MetricDeviceProtocolBytesRate, MetricDevicePeerBytesRate:
+			if includeDetails {
+				ids = append(ids, id)
+				metaByID[id] = meta
+			}
+		}
+	}
+	d.cacheMu.RUnlock()
+
+	sums, err := d.sumSeriesRange(ids, fromUnix, toUnix)
+	if err != nil {
+		return nil, err
+	}
 
 	interval := d.sampleInterval()
 	usage := make(map[string]*DevicePeriodUsage)
 
-	for rows.Next() {
-		var seriesID int64
-		var sumRate sql.NullFloat64
-		if err := rows.Scan(&seriesID, &sumRate); err != nil {
-			return nil, fmt.Errorf("scan device usage: %w", err)
-		}
-		if !sumRate.Valid || sumRate.Float64 <= 0 {
+	for seriesID, sumRate := range sums {
+		if sumRate <= 0 {
 			continue
 		}
-
-		d.cacheMu.RLock()
-		meta, ok := d.seriesMeta[seriesID]
-		d.cacheMu.RUnlock()
-		if !ok || meta.IP == "" {
-			continue
-		}
-
+		meta := metaByID[seriesID]
 		u, exists := usage[meta.IP]
 		if !exists {
 			u = &DevicePeriodUsage{}
 			usage[meta.IP] = u
 		}
 
-		b := uint64(sumRate.Float64 * interval)
+		b := uint64(sumRate * interval)
 		switch meta.Name {
 		case MetricDeviceTrafficBytesRate:
 			if meta.Direction == "ingress" {
@@ -479,19 +843,16 @@ func (d *DB) calculateDeviceUsage(fromUnix, toUnix int64) (map[string]*DevicePer
 			}
 		}
 	}
-	if err := rows.Err(); err != nil {
-		return nil, fmt.Errorf("iterate device usage: %w", err)
-	}
 	return usage, nil
 }
 
 func (d *DB) GetOverviewUsageByPeriod(fromUnix, toUnix int64) (*OverviewPeriodUsage, error) {
-	now := time.Now().Unix()
-	isLive := (now-toUnix) >= -10 && (now-toUnix) <= 60
-
-	cacheKey := fmt.Sprintf("ov_hist:%d:%d", fromUnix, toUnix)
+	isLive := d.isLiveWindow(toUnix)
+	var cacheKey string
 	if isLive {
-		cacheKey = fmt.Sprintf("ov_live:%d", toUnix-fromUnix)
+		cacheKey = fmt.Sprintf("ov_live:%d:%d", toUnix-fromUnix, d.usageGen.Load())
+	} else {
+		cacheKey = fmt.Sprintf("ov_hist:%d:%d", fromUnix, toUnix)
 	}
 
 	d.overviewCacheMu.RLock()
@@ -511,45 +872,32 @@ func (d *DB) GetOverviewUsageByPeriod(fromUnix, toUnix int64) (*OverviewPeriodUs
 		}
 		d.overviewCacheMu.RUnlock()
 
-		q := `
-		SELECT s.id, SUM(sm.value)
-		FROM series s
-		JOIN samples sm ON sm.series_id = s.id
-		WHERE s.name IN (?, ?, ?)
-		  AND sm.timestamp >= ? AND sm.timestamp <= ?
-		GROUP BY s.id
-		`
-		rows, err := d.db.Query(
-			q,
-			MetricTrafficBytesRate,
-			MetricWanTrafficBytesRate,
-			MetricLanTrafficBytesRate,
-			fromUnix, toUnix,
-		)
+		var ids []int64
+		metaByID := make(map[int64]seriesMetaInfo)
+		d.cacheMu.RLock()
+		for id, meta := range d.seriesMeta {
+			switch meta.Name {
+			case MetricTrafficBytesRate, MetricWanTrafficBytesRate, MetricLanTrafficBytesRate:
+				ids = append(ids, id)
+				metaByID[id] = meta
+			}
+		}
+		d.cacheMu.RUnlock()
+
+		sums, err := d.sumSeriesRange(ids, fromUnix, toUnix)
 		if err != nil {
 			return nil, err
 		}
-		defer rows.Close()
 
 		interval := d.sampleInterval()
 		ov := &OverviewPeriodUsage{}
 
-		for rows.Next() {
-			var sID int64
-			var sumRate sql.NullFloat64
-			if err := rows.Scan(&sID, &sumRate); err != nil {
-				return nil, fmt.Errorf("scan overview usage: %w", err)
-			}
-			if !sumRate.Valid || sumRate.Float64 <= 0 {
+		for sID, sumRate := range sums {
+			if sumRate <= 0 {
 				continue
 			}
-			d.cacheMu.RLock()
-			meta, ok := d.seriesMeta[sID]
-			d.cacheMu.RUnlock()
-			if !ok {
-				continue
-			}
-			b := uint64(sumRate.Float64 * interval)
+			meta := metaByID[sID]
+			b := uint64(sumRate * interval)
 			switch meta.Name {
 			case MetricTrafficBytesRate:
 				if meta.Direction == "ingress" {
@@ -570,9 +918,6 @@ func (d *DB) GetOverviewUsageByPeriod(fromUnix, toUnix int64) (*OverviewPeriodUs
 					ov.LanUploadBytes = b
 				}
 			}
-		}
-		if err := rows.Err(); err != nil {
-			return nil, fmt.Errorf("iterate overview usage: %w", err)
 		}
 
 		if ov.TotalDownloadBytes == 0 && (ov.WanDownloadBytes > 0 || ov.LanDownloadBytes > 0) {

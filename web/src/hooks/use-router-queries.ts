@@ -1,4 +1,4 @@
-import { useQuery } from '@tanstack/react-query'
+import { keepPreviousData, useQuery } from '@tanstack/react-query'
 import { rpcClient } from '@/lib/client'
 import { getPeriodRange, type Period } from '@/lib/period'
 
@@ -8,6 +8,7 @@ export const queryKeys = {
   authStatus: ['authStatus'] as const,
   overview: (period: Period) => ['overview', period] as const,
   devices: (period: Period) => ['devices', period] as const,
+  deviceDetail: (ip: string, period: Period) => ['deviceDetail', ip, period] as const,
   internetHealth: ['internetHealth'] as const,
   ddns: ['ddns'] as const,
   systemHealth: ['systemHealth'] as const,
@@ -41,6 +42,7 @@ export function useOverviewQuery(period: Period, enabled = true) {
       return rpcClient.getOverview({ fromUnix: BigInt(fromUnix), toUnix: BigInt(toUnix) }, { signal })
     },
     enabled,
+    placeholderData: keepPreviousData,
     refetchInterval: POLL_INTERVAL_MS,
   })
 }
@@ -57,6 +59,24 @@ export function useDevicesQuery(period: Period, enabled = true) {
       return res.devices ?? []
     },
     enabled,
+    placeholderData: keepPreviousData,
+    refetchInterval: POLL_INTERVAL_MS,
+  })
+}
+
+export function useDeviceDetailQuery(ip: string | undefined, period: Period, enabled = true) {
+  return useQuery({
+    queryKey: queryKeys.deviceDetail(ip ?? '', period),
+    queryFn: async ({ signal }) => {
+      const { fromUnix, toUnix } = getPeriodRange(period)
+      const res = await rpcClient.getDevice(
+        { ipAddr: ip!, fromUnix: BigInt(fromUnix), toUnix: BigInt(toUnix) },
+        { signal }
+      )
+      return res.device ?? null
+    },
+    enabled: enabled && Boolean(ip),
+    placeholderData: keepPreviousData,
     refetchInterval: POLL_INTERVAL_MS,
   })
 }
