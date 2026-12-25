@@ -86,15 +86,6 @@
     --input: oklch(1 0 0 / 15%);
     --ring: oklch(0.553 0.013 58.071);
   }
-  * {
-    @apply border-border outline-ring/50;
-  }
-  body {
-    @apply bg-background text-foreground;
-  }
-  html {
-    @apply font-sans;
-  }
 }
 
 @layer base {
@@ -104,6 +95,9 @@
   body {
     @apply bg-background text-foreground font-sans antialiased;
     font-variant-numeric: tabular-nums;
+  }
+  html {
+    @apply font-sans;
   }
 }
 

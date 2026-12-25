@@ -13,7 +13,7 @@ interface EditDeviceModalProps {
   onSaved: () => void
 }
 
-const COMMON_TAGS = ['allow_internet', 'cast_target', 'kiosk']
+const COMMON_TAGS = ['allow_internet', 'cast_target', 'kiosk', 'paused']
 const COMMON_VLANS = ['trusted', 'iot', 'cameras', 'management', 'guest', 'lan']
 
 export function EditDeviceModal({ isOpen, onClose, device, onSaved }: EditDeviceModalProps) {
