@@ -8,7 +8,6 @@ import (
 	"time"
 
 	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 // HistoryStore represents persistence for DDNS update events.
@@ -56,10 +55,6 @@ type Manager struct {
 	lastSyncMessage string
 
 	syncMu sync.Mutex
-
-	lastSyncTimestamp prometheus.Gauge
-	syncTotal         *prometheus.CounterVec
-	currentIPInfo     *prometheus.GaugeVec
 }
 
 func NewManager(cfg ManagerConfig) *Manager {
@@ -77,34 +72,12 @@ func NewManager(cfg ManagerConfig) *Manager {
 	}
 
 	m := &Manager{
-		cfg:            cfg,
-		lastSyncStatus: initialStatus,
+		cfg:             cfg,
+		lastSyncStatus:  initialStatus,
 		lastSyncMessage: "Initialized",
-
-		lastSyncTimestamp: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "lanpilot_ddns_last_sync_timestamp_seconds",
-			Help: "Timestamp of the last DDNS sync attempt in unix seconds",
-		}),
-		syncTotal: prometheus.NewCounterVec(prometheus.CounterOpts{
-			Name: "lanpilot_ddns_sync_total",
-			Help: "Total number of DDNS sync operations",
-		}, []string{"status"}),
-		currentIPInfo: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lanpilot_ddns_current_ip_info",
-			Help: "Current detected public WAN IP information",
-		}, []string{"ipv4", "ipv6"}),
 	}
 
 	return m
-}
-
-func (m *Manager) Register(reg prometheus.Registerer) {
-	if reg == nil {
-		reg = prometheus.DefaultRegisterer
-	}
-	reg.MustRegister(m.lastSyncTimestamp)
-	reg.MustRegister(m.syncTotal)
-	reg.MustRegister(m.currentIPInfo)
 }
 
 func (m *Manager) Start(ctx context.Context) {
@@ -182,10 +155,6 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 	prevStatus := m.lastSyncStatus
 	m.stateMu.Unlock()
 
-	// Update current IP prometheus gauge
-	m.currentIPInfo.Reset()
-	m.currentIPInfo.WithLabelValues(pair.IPv4, pair.IPv6).Set(1)
-
 	// 2. Check if IP has changed
 	ipChanged := false
 	if m.cfg.CheckIPv4 && pair.IPv4 != "" && pair.IPv4 != lastV4 {
@@ -202,7 +171,6 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 		m.lastSyncTime = time.Now()
 		m.lastSyncMessage = msg
 		m.stateMu.Unlock()
-		m.lastSyncTimestamp.Set(float64(time.Now().Unix()))
 		return &UpdateResult{
 			UpdatedRecords: 0,
 			Message:        msg,
@@ -223,7 +191,6 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 
 	res, err := m.cfg.Provider.Update(ctx, updateReq)
 	now := time.Now()
-	m.lastSyncTimestamp.Set(float64(now.Unix()))
 
 	if err != nil {
 		m.recordFailure(pair.IPv4, err.Error())
@@ -238,8 +205,6 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 	m.lastSyncStatus = "success"
 	m.lastSyncMessage = res.Message
 	m.stateMu.Unlock()
-
-	m.syncTotal.WithLabelValues("success").Inc()
 
 	if m.cfg.Store != nil {
 		_, _ = m.cfg.Store.RecordDDNSEvent(now, m.cfg.Provider.Name(), pair.IPv4, pair.IPv6, "success", res.Message)
@@ -258,9 +223,6 @@ func (m *Manager) recordFailure(detectedIP, errMsg string) {
 	v4 := m.currentIPv4
 	v6 := m.currentIPv6
 	m.stateMu.Unlock()
-
-	m.lastSyncTimestamp.Set(float64(now.Unix()))
-	m.syncTotal.WithLabelValues("failure").Inc()
 
 	providerName := "none"
 	if m.cfg.Provider != nil {

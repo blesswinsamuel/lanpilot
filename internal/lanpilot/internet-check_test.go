@@ -5,8 +5,6 @@ import (
 	"sync"
 	"testing"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 type mockOutageStore struct {
@@ -100,8 +98,6 @@ func TestInternetChecker_StateTransitionsAndOutagePersistence(t *testing.T) {
 	}
 
 	checker := NewInternetChecker(1*time.Second, targets, store)
-	reg := prometheus.NewRegistry()
-	checker.Register(reg)
 
 	var receivedSamples []MetricSample
 	checker.SetSampleSink(func(samples []MetricSample) {

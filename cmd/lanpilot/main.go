@@ -22,8 +22,6 @@ import (
 	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/ddns"
 	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
 	"github.com/blesswinsamuel/lanpilot/internal/web"
-	"github.com/prometheus/client_golang/prometheus"
-	"github.com/prometheus/client_golang/prometheus/promhttp"
 	"github.com/rs/cors"
 )
 
@@ -166,7 +164,6 @@ func setupDDNS(ctx context.Context, tsdbDB *tsdb.DB) *ddns.Manager {
 	})
 
 	if enabled && provider != nil {
-		mgr.Register(prometheus.DefaultRegisterer)
 		go mgr.Start(ctx)
 	}
 
@@ -250,10 +247,6 @@ func main() {
 		_ = tsdbDB.InsertSamples(dbSamples)
 	})
 
-	prometheus.MustRegister(ebpfFirewallCollector)
-	prometheus.MustRegister(arpCollector)
-	internetChecker.Register(prometheus.DefaultRegisterer)
-
 	go internetChecker.Start(ctx)
 
 	sampleInterval, err := parseDurationWithDefault(os.Getenv("SAMPLE_INTERVAL"), 15*time.Second)
@@ -330,7 +323,6 @@ func main() {
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle("/metrics", promhttp.Handler())
 	mux.Handle(rpcPath, rpcHandler)
 	mux.Handle("/", web.Handler())
 

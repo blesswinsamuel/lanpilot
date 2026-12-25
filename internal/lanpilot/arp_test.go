@@ -4,26 +4,7 @@ import (
 	"os"
 	"path/filepath"
 	"testing"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
-
-func TestCollect_EmitsMetric(t *testing.T) {
-	tmpDir := t.TempDir()
-	arpPath := filepath.Join(tmpDir, "arp")
-	contents := "IP address       HW type     Flags       HW address            Mask     Device\n192.168.1.20 0x1 0x2 aa:bb:cc:dd:ee:ff * eth0\n"
-	if err := os.WriteFile(arpPath, []byte(contents), 0o600); err != nil {
-		t.Fatalf("write test arp file: %v", err)
-	}
-
-	collector := NewArpCollector(arpPath)
-	metrics := make(chan prometheus.Metric, 2)
-	collector.Collect(metrics)
-
-	if len(metrics) != 1 {
-		t.Fatalf("expected one metric, got %d", len(metrics))
-	}
-}
 
 func TestGetDevices_IgnoresNullHWAddr(t *testing.T) {
 	tmpDir := t.TempDir()

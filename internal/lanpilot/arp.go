@@ -6,26 +6,16 @@ import (
 	"os"
 	"strconv"
 	"strings"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 type ArpCollector struct {
-	filename   string
-	arpDevices *prometheus.Desc
+	filename string
 }
 
 func NewArpCollector(filename string) *ArpCollector {
 	return &ArpCollector{
 		filename: filename,
-		arpDevices: prometheus.NewDesc("lanpilot_arp_devices", "ARP entries discovered from /proc/net/arp.",
-			[]string{"ip_addr", "hw_addr", "device"}, nil,
-		),
 	}
-}
-
-func (collector *ArpCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- collector.arpDevices
 }
 
 type ArpDeviceEntry struct {
@@ -74,12 +64,4 @@ func (collector *ArpCollector) GetDevices() []ArpDeviceEntry {
 	}
 
 	return devices
-}
-
-// Collect implements required collect function for all prometheus collectors
-func (collector *ArpCollector) Collect(ch chan<- prometheus.Metric) {
-	devices := collector.GetDevices()
-	for _, d := range devices {
-		ch <- prometheus.MustNewConstMetric(collector.arpDevices, prometheus.GaugeValue, float64(d.Flag), d.IPAddr, d.HWAddr, d.Device)
-	}
 }

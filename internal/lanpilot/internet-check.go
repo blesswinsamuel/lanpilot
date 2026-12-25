@@ -7,8 +7,6 @@ import (
 	"strings"
 	"sync"
 	"time"
-
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 type OutageStore interface {
@@ -43,11 +41,6 @@ type InternetChecker struct {
 	overall         OverallHealth
 	currentOutageID int64
 	currentStatus   string
-
-	internetStatus          prometheus.Gauge
-	internetLatencyGauge    *prometheus.GaugeVec
-	internetPacketLossGauge *prometheus.GaugeVec
-	internetJitterGauge     *prometheus.GaugeVec
 }
 
 var DefaultTargets = []TargetConfig{
@@ -140,25 +133,8 @@ func NewInternetChecker(interval time.Duration, targets []TargetConfig, store Ou
 			Status: "operational",
 			IsUp:   true,
 		},
-		internetStatus: prometheus.NewGauge(prometheus.GaugeOpts{
-			Name: "lanpilot_internet_status",
-			Help: "Internet connectivity state (1 = operational, 0.5 = degraded, 0 = down).",
-		}),
-		internetLatencyGauge: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lanpilot_internet_latency_seconds",
-			Help: "Round-trip latency in seconds per probe target.",
-		}, []string{"target", "type"}),
-		internetPacketLossGauge: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lanpilot_internet_packet_loss_ratio",
-			Help: "Packet loss ratio (0.0 - 1.0) per probe target.",
-		}, []string{"target", "type"}),
-		internetJitterGauge: prometheus.NewGaugeVec(prometheus.GaugeOpts{
-			Name: "lanpilot_internet_jitter_seconds",
-			Help: "Interarrival jitter in seconds per probe target.",
-		}, []string{"target", "type"}),
 	}
 
-	checker.internetStatus.Set(1.0)
 	return checker
 }
 
@@ -172,13 +148,6 @@ func (c *InternetChecker) SetSampleSink(sink func([]MetricSample)) {
 	c.statusMu.Lock()
 	defer c.statusMu.Unlock()
 	c.sampleSink = sink
-}
-
-func (c *InternetChecker) Register(registry prometheus.Registerer) {
-	registry.MustRegister(c.internetStatus)
-	registry.MustRegister(c.internetLatencyGauge)
-	registry.MustRegister(c.internetPacketLossGauge)
-	registry.MustRegister(c.internetJitterGauge)
 }
 
 func (c *InternetChecker) GetOverallHealth() OverallHealth {
@@ -244,10 +213,6 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 		latSec := res.Latency.Seconds()
 		jitterSec := res.Jitter.Seconds()
 
-		c.internetLatencyGauge.WithLabelValues(targetLabel, typeLabel).Set(latSec)
-		c.internetPacketLossGauge.WithLabelValues(targetLabel, typeLabel).Set(res.PacketLossRatio)
-		c.internetJitterGauge.WithLabelValues(targetLabel, typeLabel).Set(jitterSec)
-
 		samples = append(samples,
 			MetricSample{Metric: "internet_latency_seconds", Labels: map[string]string{"target": targetLabel, "type": typeLabel}, Timestamp: now, Value: latSec},
 			MetricSample{Metric: "internet_packet_loss_ratio", Labels: map[string]string{"target": targetLabel, "type": typeLabel}, Timestamp: now, Value: res.PacketLossRatio},
@@ -290,7 +255,6 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 		}
 	}
 
-	c.internetStatus.Set(statusGaugeVal)
 	samples = append(samples, MetricSample{
 		Metric:    "internet_status",
 		Labels:    map[string]string{},

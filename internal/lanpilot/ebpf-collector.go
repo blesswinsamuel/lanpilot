@@ -12,7 +12,6 @@ import (
 	"github.com/cilium/ebpf/features"
 	"github.com/cilium/ebpf/link"
 	"github.com/google/gopacket/layers"
-	"github.com/prometheus/client_golang/prometheus"
 )
 
 type EbpfCollector struct {
@@ -22,32 +21,13 @@ type EbpfCollector struct {
 	lanSubnetIP   uint32
 	lanSubnetMask uint32
 
-	packetsTotal *prometheus.Desc
-	bytesTotal   *prometheus.Desc
-
-	collectErrorsTotal *prometheus.Desc
-	collectErrors      atomic.Uint64
+	collectErrors atomic.Uint64
 }
 
 func NewEbpfCollector() *EbpfCollector {
 	return &EbpfCollector{
 		lanSubnetIP:   0x0000640A,
 		lanSubnetMask: 0x0000FFFF,
-		packetsTotal: prometheus.NewDesc("lanpilot_packets_total",
-			"Number of observed packets by flow labels.",
-			[]string{"direction", "ethproto", "src", "dst", "ipproto"},
-			nil,
-		),
-		bytesTotal: prometheus.NewDesc("lanpilot_bytes_total",
-			"Number of observed bytes by flow labels.",
-			[]string{"direction", "ethproto", "src", "dst", "ipproto"},
-			nil,
-		),
-		collectErrorsTotal: prometheus.NewDesc("lanpilot_ebpf_collect_errors_total",
-			"Number of eBPF map iteration errors while collecting metrics.",
-			nil,
-			nil,
-		),
 	}
 }
 
@@ -56,50 +36,8 @@ func (collector *EbpfCollector) SetLANSubnet(lanSubnetIP uint32, lanSubnetMask u
 	collector.lanSubnetMask = lanSubnetMask
 }
 
-func (collector *EbpfCollector) Describe(ch chan<- *prometheus.Desc) {
-	ch <- collector.packetsTotal
-	ch <- collector.bytesTotal
-	ch <- collector.collectErrorsTotal
-}
-
-// Collect implements required collect function for all promehteus collectors
-func (collector *EbpfCollector) Collect(ch chan<- prometheus.Metric) {
-	collect := func(trafficDirection string, packetStats *ebpf.Map) {
-		iter := packetStats.Iterate()
-		var key ebpfCollectorPacketStatsKey
-		var value ebpfCollectorPacketStatsValue
-		for iter.Next(&key, &value) {
-			srcIP := ""
-			dstIP := ""
-			if layers.EthernetType(key.EthProto) == layers.EthernetTypeIPv6 {
-				srcIP = "ipv6"
-				dstIP = "ipv6"
-			} else {
-				srcIP = int2ip4(key.Srcip).String()
-				dstIP = int2ip4(key.Dstip).String()
-			}
-			if key.Srcip == 0 {
-				srcIP = "internet"
-			}
-			if key.Dstip == 0 {
-				dstIP = "internet"
-			}
-			ethProto := layers.EthernetType(key.EthProto).String()
-			ipProto := layers.IPProtocol(key.IpProto).String()
-			// fmt.Println(ethProto, srcIP, dstIP, ipProto, ethProto, value.Packets, value.Bytes)
-			ch <- prometheus.MustNewConstMetric(collector.packetsTotal, prometheus.CounterValue, float64(value.Packets), trafficDirection, ethProto, srcIP, dstIP, ipProto)
-			ch <- prometheus.MustNewConstMetric(collector.bytesTotal, prometheus.CounterValue, float64(value.Bytes), trafficDirection, ethProto, srcIP, dstIP, ipProto)
-		}
-
-		if err := iter.Err(); err != nil {
-			collector.collectErrors.Add(1)
-			log.Printf("Map lookup failed for %s traffic: %v", trafficDirection, err)
-		}
-	}
-	collect("ingress", collector.objs.PacketStatsIngress)
-	collect("egress", collector.objs.PacketStatsEgress)
-
-	ch <- prometheus.MustNewConstMetric(collector.collectErrorsTotal, prometheus.CounterValue, float64(collector.collectErrors.Load()))
+func (collector *EbpfCollector) CollectErrors() uint64 {
+	return collector.collectErrors.Load()
 }
 
 type FlowStat struct {
@@ -152,6 +90,10 @@ func (collector *EbpfCollector) GetFlowStats() []FlowStat {
 				Packets:   value.Packets,
 				Bytes:     value.Bytes,
 			})
+		}
+		if err := iter.Err(); err != nil {
+			collector.collectErrors.Add(1)
+			log.Printf("Map lookup failed for %s traffic: %v", trafficDirection, err)
 		}
 	}
 	collect("ingress", collector.objs.PacketStatsIngress)
