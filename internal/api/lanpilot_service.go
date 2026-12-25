@@ -31,6 +31,16 @@ type LanpilotService struct {
 	dhcpReader      lanpilot.DHCPLeaseReader
 	ddnsManager     *ddns.Manager
 	networkMgr      *networkmgr.Manager
+	authManager     *AuthManager
+	dbPath          string
+}
+
+func (s *LanpilotService) SetAuthManager(am *AuthManager) {
+	s.authManager = am
+}
+
+func (s *LanpilotService) SetDBPath(path string) {
+	s.dbPath = path
 }
 
 func NewLanpilotService(
@@ -190,6 +200,12 @@ func (s *LanpilotService) ListDevices(
 	if s.networkMgr != nil {
 		configDevices = s.networkMgr.GetDevices()
 	}
+	var activeOverrides []tsdb.DeviceOverride
+	if s.tsdbDB != nil {
+		activeOverrides, _ = s.tsdbDB.ListActiveOverrides(time.Now())
+	}
+	runtimeTags := s.ComputeRuntimeTagOverrides(time.Now())
+
 	cfgByIP := make(map[string]networkmgr.Device, len(configDevices))
 	cfgByMAC := make(map[string]networkmgr.Device, len(configDevices))
 	for _, cd := range configDevices {
@@ -383,16 +399,17 @@ func (s *LanpilotService) ListDevices(
 				(peerList[b].Traffic.DownloadBytes + peerList[b].Traffic.UploadBytes)
 		})
 
-		return &lanpilotv1.Device{
-			IpAddr:        ip,
-			MacAddr:       mac,
-			Hostname:      displayHostname,
-			Interface:     iface,
-			Status:        status,
-			FirstSeenUnix: firstSeen,
-			LastSeenUnix:  lastSeen,
-			Arp:           arpInfo,
-			Total: &lanpilotv1.DirectionalTraffic{
+		effTags, isPaused, matchedOvs := computeDeviceEffectiveTagsAndOverrides(tags, mac, ip, activeOverrides, runtimeTags)
+		dev := &lanpilotv1.Device{
+			IpAddr:          ip,
+			MacAddr:         mac,
+			Hostname:        displayHostname,
+			Interface:       iface,
+			Status:          status,
+			FirstSeenUnix:   firstSeen,
+			LastSeenUnix:    lastSeen,
+			Arp:             arpInfo,
+			Total:           &lanpilotv1.DirectionalTraffic{
 				DownloadBytes:         puDl,
 				UploadBytes:           puUl,
 				DownloadBytesPerSec:   rate.DownloadBytesPerSec,
@@ -416,18 +433,22 @@ func (s *LanpilotService) ListDevices(
 				DownloadPacketsPerSec: rate.LanDownloadPacketsPerSec,
 				UploadPacketsPerSec:   rate.LanUploadPacketsPerSec,
 			},
-			Protocols: protoList,
-			Peers:     peerList,
-			Vendor:    vendor,
-			IsKnown:   isKnown,
-			DhcpLease: dhcpLeaseProto,
+			Protocols:       protoList,
+			Peers:           peerList,
+			Vendor:          vendor,
+			IsKnown:         isKnown,
+			DhcpLease:       dhcpLeaseProto,
 			Tags:            tags,
 			Vlan:            vlan,
 			ConfigName:      configName,
 			ConfigId:        configId,
 			ConfigHostnames: configHostnames,
 			IsConfigured:    isConfigured,
+			EffectiveTags:   effTags,
+			IsPaused:        isPaused,
+			ActiveOverrides: matchedOvs,
 		}
+		return dev
 	}
 
 	// 3. Process current ARP devices
@@ -775,8 +796,6 @@ func (s *LanpilotService) WakeOnLan(
 		mac,
 		ip,
 		iface,
-		int(req.Msg.Port),
-		req.Msg.Password,
 		s.lanSubnetCIDR,
 	)
 	if err != nil {
@@ -787,6 +806,8 @@ func (s *LanpilotService) WakeOnLan(
 			ErrorMessage: err.Error(),
 		}), nil
 	}
+
+	s.recordAudit("wake_on_lan", res.MAC, "sent magic packet via "+res.BroadcastAddr)
 
 	return connect.NewResponse(&lanpilotv1.WakeOnLanResponse{
 		Success:       true,
@@ -852,6 +873,7 @@ func (s *LanpilotService) SyncDDNS(
 	}
 
 	res, err := s.ddnsManager.Sync(ctx, req.Msg.Force)
+	s.recordAudit("sync_ddns", "ddns", "force sync triggered")
 	statusRes, _ := s.GetDDNSStatus(ctx, connect.NewRequest(&lanpilotv1.GetDDNSStatusRequest{}))
 
 	var status *lanpilotv1.GetDDNSStatusResponse
@@ -902,9 +924,12 @@ func (s *LanpilotService) UpsertConfigDevice(
 			dev.ID = strings.ReplaceAll(strings.ToLower(dev.MAC), ":", "-")
 		}
 	}
-	if err := s.networkMgr.UpsertDevice(dev); err != nil {
+	err := s.networkMgr.UpsertDevice(dev)
+	rs := reloadStatusToProto(s.networkMgr.GetReloadStatus())
+	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	s.recordAudit("upsert_device", dev.ID, dev.IP+" ("+dev.MAC+")")
 	return connect.NewResponse(&lanpilotv1.UpsertConfigDeviceResponse{
 		Device: &lanpilotv1.ConfigDevice{
 			Id:        dev.ID,
@@ -915,6 +940,7 @@ func (s *LanpilotService) UpsertConfigDevice(
 			Hostnames: dev.Hostnames,
 			Tags:      dev.Tags,
 		},
+		ReloadStatus: rs,
 	}), nil
 }
 
@@ -928,7 +954,11 @@ func (s *LanpilotService) DeleteConfigDevice(
 	if err := s.networkMgr.DeleteDevice(req.Msg.Id); err != nil {
 		return nil, connect.NewError(connect.CodeNotFound, err)
 	}
-	return connect.NewResponse(&lanpilotv1.DeleteConfigDeviceResponse{Success: true}), nil
+	s.recordAudit("delete_device", req.Msg.Id, "deleted device reservation")
+	return connect.NewResponse(&lanpilotv1.DeleteConfigDeviceResponse{
+		Success:      true,
+		ReloadStatus: reloadStatusToProto(s.networkMgr.GetReloadStatus()),
+	}), nil
 }
 
 func (s *LanpilotService) ListConfigDnsRecords(
@@ -969,12 +999,14 @@ func (s *LanpilotService) UpsertConfigDnsRecord(
 	if err := s.networkMgr.UpsertDnsRecord(rec); err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
+	s.recordAudit("upsert_dns", rec.Name, rec.IP)
 	return connect.NewResponse(&lanpilotv1.UpsertConfigDnsRecordResponse{
 		Record: &lanpilotv1.ConfigDnsRecord{
 			Name:    rec.Name,
 			Ip:      rec.IP,
 			Aliases: rec.Aliases,
 		},
+		ReloadStatus: reloadStatusToProto(s.networkMgr.GetReloadStatus()),
 	}), nil
 }
 
@@ -988,7 +1020,11 @@ func (s *LanpilotService) DeleteConfigDnsRecord(
 	if err := s.networkMgr.DeleteDnsRecord(req.Msg.Name); err != nil {
 		return nil, connect.NewError(connect.CodeNotFound, err)
 	}
-	return connect.NewResponse(&lanpilotv1.DeleteConfigDnsRecordResponse{Success: true}), nil
+	s.recordAudit("delete_dns", req.Msg.Name, "deleted DNS record")
+	return connect.NewResponse(&lanpilotv1.DeleteConfigDnsRecordResponse{
+		Success:      true,
+		ReloadStatus: reloadStatusToProto(s.networkMgr.GetReloadStatus()),
+	}), nil
 }
 
 

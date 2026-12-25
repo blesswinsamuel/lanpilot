@@ -5,14 +5,34 @@ package lanpilot.v1;
 option go_package = "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1;lanpilotv1";
 
 service LanpilotService {
+  // Authentication (public RPCs)
+  rpc GetAuthStatus(GetAuthStatusRequest) returns (GetAuthStatusResponse);
+  rpc Login(LoginRequest) returns (LoginResponse);
+  rpc Logout(LogoutRequest) returns (LogoutResponse);
+
   // Get overview status, summary counters, and current bandwidth rates.
   rpc GetOverview(GetOverviewRequest) returns (GetOverviewResponse);
 
-  // List discovered ARP devices with cached hostnames and per-device traffic stats.
+  // List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
   rpc ListDevices(ListDevicesRequest) returns (ListDevicesResponse);
 
   // Get internet connectivity targets, status, and latency diagnostics.
   rpc GetInternetHealth(GetInternetHealthRequest) returns (GetInternetHealthResponse);
+
+  // Get lightweight router system health, interface states, and config reload status.
+  rpc GetSystemHealth(GetSystemHealthRequest) returns (GetSystemHealthResponse);
+
+  // Force validation and reload of dnsmasq and nftables outputs.
+  rpc ReloadConfig(ReloadConfigRequest) returns (ReloadConfigResponse);
+
+  // List active dnsmasq DHCP leases joined with device inventory status.
+  rpc ListDhcpLeases(ListDhcpLeasesRequest) returns (ListDhcpLeasesResponse);
+
+  // Read active connections on-demand from /proc/net/nf_conntrack.
+  rpc ListConnections(ListConnectionsRequest) returns (ListConnectionsResponse);
+
+  // Read-only Tailscale status and peers.
+  rpc GetTailscaleStatus(GetTailscaleStatusRequest) returns (GetTailscaleStatusResponse);
 
   // Server-streaming RPC emitting periodic snapshots for real-time live graphs.
   rpc StreamLiveStats(StreamLiveStatsRequest) returns (stream LiveStatsResponse);
@@ -23,7 +43,7 @@ service LanpilotService {
   // Ping a specific LAN device on-demand and measure round-trip latency, jitter, and packet loss.
   rpc PingDevice(PingDeviceRequest) returns (PingDeviceResponse);
 
-  // Send Wake-on-LAN magic packet to wake up a sleeping LAN device.
+  // Send Wake-on-LAN magic packet (UDP port 9) to wake up a sleeping LAN device.
   rpc WakeOnLan(WakeOnLanRequest) returns (WakeOnLanResponse);
 
   // Get dynamic DNS status, current WAN IPs, and update history.
@@ -46,16 +66,56 @@ service LanpilotService {
 
   // Delete a custom DNS record from devices.yaml
   rpc DeleteConfigDnsRecord(DeleteConfigDnsRecordRequest) returns (DeleteConfigDnsRecordResponse);
+
+  // List configured nftables sets and their current resolved members.
+  rpc ListNftablesSets(ListNftablesSetsRequest) returns (ListNftablesSetsResponse);
+
+  // Runtime tag overrides stored in SQLite (temporary pause / allow internet).
+  rpc ListOverrides(ListOverridesRequest) returns (ListOverridesResponse);
+  rpc CreateOverride(CreateOverrideRequest) returns (CreateOverrideResponse);
+  rpc DeleteOverride(DeleteOverrideRequest) returns (DeleteOverrideResponse);
+
+  // Recurring tag schedules stored in SQLite (e.g. bedtime pause windows).
+  rpc ListSchedules(ListSchedulesRequest) returns (ListSchedulesResponse);
+  rpc UpsertSchedule(UpsertScheduleRequest) returns (UpsertScheduleResponse);
+  rpc DeleteSchedule(DeleteScheduleRequest) returns (DeleteScheduleResponse);
+
+  // Audit log of control-plane changes and actions.
+  rpc ListAuditLog(ListAuditLogRequest) returns (ListAuditLogResponse);
 }
 
+// Auth
+
+message GetAuthStatusRequest {}
+
+message GetAuthStatusResponse {
+  bool auth_enabled = 1;
+  bool authenticated = 2;
+}
+
+message LoginRequest {
+  string password = 1;
+}
+
+message LoginResponse {
+  bool success = 1;
+  string error_message = 2;
+}
+
+message LogoutRequest {}
+
+message LogoutResponse {
+  bool success = 1;
+}
+
+// Traffic
+
 message DirectionalTraffic {
-  // Volume over selected period
   uint64 download_bytes = 1;
   uint64 upload_bytes = 2;
   uint64 download_packets = 3;
   uint64 upload_packets = 4;
 
-  // Real-time rates
   double download_bytes_per_sec = 5;
   double upload_bytes_per_sec = 6;
   double download_packets_per_sec = 7;
@@ -63,7 +123,7 @@ message DirectionalTraffic {
 }
 
 message ProtocolTraffic {
-  string protocol = 1; // "TCP", "UDP", "ICMP", "IGMP", "ESP", "GRE", "OTHER"
+  string protocol = 1;
   DirectionalTraffic traffic = 2;
 }
 
@@ -75,7 +135,7 @@ message PeerTraffic {
 
 message PingDeviceRequest {
   string ip_addr = 1;
-  int32 packet_count = 2; // Default 4
+  int32 packet_count = 2;
 }
 
 message PingDeviceResponse {
@@ -91,18 +151,16 @@ message PingDeviceResponse {
 }
 
 message WakeOnLanRequest {
-  string mac_addr = 1;        // Target MAC address (e.g. "aa:bb:cc:dd:ee:ff")
-  string ip_addr = 2;         // Optional target IP to resolve subnet/interface
-  string interface = 3;       // Optional network interface (e.g. "lan")
-  int32 port = 4;             // Optional target UDP port (defaults to 9)
-  string password = 5;        // Optional SecureOn password (empty, 4 or 6 bytes hex)
+  string mac_addr = 1;
+  string ip_addr = 2;
+  string interface = 3;
 }
 
 message WakeOnLanResponse {
   bool success = 1;
-  string mac_addr = 2;        // Formatted canonical MAC address
-  string broadcast_addr = 3;  // Address packet was sent to (e.g. "10.100.255.255:9")
-  string interface = 4;       // Network interface used
+  string mac_addr = 2;
+  string broadcast_addr = 3;
+  string interface = 4;
   string error_message = 5;
 }
 
@@ -122,7 +180,7 @@ message GetOverviewResponse {
   DirectionalTraffic wan = 7;
   DirectionalTraffic lan = 8;
 
-  string internet_status = 9; // "operational", "degraded", "down"
+  string internet_status = 9;
   double internet_packet_loss_ratio = 10;
   double internet_jitter_seconds = 11;
 }
@@ -133,7 +191,7 @@ message ListDevicesRequest {
 }
 
 message ArpInfo {
-  int64 flags = 1; // ARP flags: e.g. 2 for dynamic/complete, 6 for static
+  int64 flags = 1;
   bool is_valid = 2;
   string interface = 3;
 }
@@ -145,6 +203,17 @@ message DhcpLeaseInfo {
   int64 expire_unix = 4;
   int64 subnet_id = 5;
   int64 state = 6;
+}
+
+message DeviceOverride {
+  int64 id = 1;
+  string mac = 2;
+  string ip = 3;
+  string tag = 4;
+  string action = 5; // "add" or "remove"
+  string reason = 6;
+  int64 expires_at_unix = 7; // 0 = indefinite
+  int64 created_at_unix = 8;
 }
 
 message Device {
@@ -175,6 +244,10 @@ message Device {
   string config_id = 20;
   repeated string config_hostnames = 21;
   bool is_configured = 22;
+
+  repeated string effective_tags = 23;
+  bool is_paused = 24;
+  repeated DeviceOverride active_overrides = 25;
 }
 
 message ListDevicesResponse {
@@ -186,7 +259,7 @@ message GetInternetHealthRequest {}
 message TargetHealth {
   string name = 1;
   string target = 2;
-  string probe_type = 3; // "icmp", "dns", "http", "tcp"
+  string probe_type = 3;
   bool is_up = 4;
   double latency_seconds = 5;
   double min_latency_seconds = 6;
@@ -203,12 +276,12 @@ message OutageRecord {
   int64 start_unix = 2;
   int64 end_unix = 3;
   double duration_seconds = 4;
-  string status = 5; // "degraded", "down"
+  string status = 5;
   string reason = 6;
 }
 
 message GetInternetHealthResponse {
-  string overall_status = 1; // "operational", "degraded", "down"
+  string overall_status = 1;
   bool overall_is_up = 2;
   double overall_latency_seconds = 3;
   double overall_packet_loss_ratio = 4;
@@ -217,8 +290,132 @@ message GetInternetHealthResponse {
   repeated OutageRecord recent_outages = 7;
 }
 
+// System health & reload status
+
+message InterfaceStatus {
+  string name = 1;
+  string oper_state = 2;
+  int64 speed_mbps = 3;
+  string mac = 4;
+}
+
+message ReloadStatus {
+  bool dnsmasq_ok = 1;
+  string dnsmasq_error = 2;
+  bool nftables_ok = 3;
+  string nftables_error = 4;
+  int64 last_reload_unix = 5;
+  string config_error = 6;
+}
+
+message GetSystemHealthRequest {}
+
+message GetSystemHealthResponse {
+  double load_1 = 1;
+  double load_5 = 2;
+  double load_15 = 3;
+  double uptime_seconds = 4;
+  uint64 mem_total_bytes = 5;
+  uint64 mem_avail_bytes = 6;
+  uint64 disk_total_bytes = 7;
+  uint64 disk_avail_bytes = 8;
+  double temp_celsius = 9;
+  repeated InterfaceStatus interfaces = 10;
+  ReloadStatus reload_status = 11;
+  int32 unknown_devices_count = 12;
+  int32 active_overrides_count = 13;
+}
+
+message ReloadConfigRequest {}
+
+message ReloadConfigResponse {
+  bool success = 1;
+  string error_message = 2;
+  ReloadStatus reload_status = 3;
+}
+
+// DHCP leases
+
+message DhcpLeaseEntry {
+  string ip_addr = 1;
+  string mac_addr = 2;
+  string hostname = 3;
+  string client_id = 4;
+  int64 expire_unix = 5;
+  string vendor = 6;
+  bool is_configured = 7;
+  string config_id = 8;
+  string config_name = 9;
+  string vlan = 10;
+}
+
+message ListDhcpLeasesRequest {}
+
+message ListDhcpLeasesResponse {
+  repeated DhcpLeaseEntry leases = 1;
+}
+
+// Conntrack
+
+message ConnectionEntry {
+  string protocol = 1;
+  string state = 2;
+  string src_ip = 3;
+  int32 src_port = 4;
+  string dst_ip = 5;
+  int32 dst_port = 6;
+  string src_hostname = 7;
+  string dst_hostname = 8;
+  uint64 bytes_sent = 9;
+  uint64 bytes_recv = 10;
+  uint64 packets_sent = 11;
+  uint64 packets_recv = 12;
+  int32 timeout_sec = 13;
+}
+
+message ListConnectionsRequest {
+  string ip_filter = 1;
+  string protocol = 2;
+  int32 limit = 3;
+}
+
+message ListConnectionsResponse {
+  repeated ConnectionEntry connections = 1;
+  string error_message = 2;
+}
+
+// Tailscale
+
+message TailscalePeer {
+  string host_name = 1;
+  string dns_name = 2;
+  repeated string tailscale_ips = 3;
+  string os = 4;
+  bool online = 5;
+  bool active = 6;
+  bool exit_node = 7;
+  bool exit_node_option = 8;
+  string relay = 9;
+  string cur_addr = 10;
+  uint64 rx_bytes = 11;
+  uint64 tx_bytes = 12;
+  int64 last_seen_unix = 13;
+}
+
+message GetTailscaleStatusRequest {}
+
+message GetTailscaleStatusResponse {
+  bool available = 1;
+  string backend_state = 2;
+  string error_message = 3;
+  TailscalePeer self = 4;
+  repeated TailscalePeer peers = 5;
+}
+
+// Streaming & TSDB
+
 message StreamLiveStatsRequest {
-  int32 interval_seconds = 1; // Default: 1 second
+  int32 interval_seconds = 1;
 }
 
 message LiveStatsResponse {
@@ -231,21 +428,21 @@ message LiveStatsResponse {
   DirectionalTraffic wan = 6;
   DirectionalTraffic lan = 7;
 
-  string internet_status = 8; // "operational", "degraded", "down"
+  string internet_status = 8;
   double internet_packet_loss_ratio = 9;
   double internet_jitter_seconds = 10;
 }
 
 message TimeSeriesQuery {
-  string metric_name = 1;               // e.g. "traffic_bytes_rate", "wan_traffic_bytes_rate"
-  map<string, string> match_labels = 2; // e.g. {"direction": "ingress", "ip": "10.100.0.5"}
+  string metric_name = 1;
+  map<string, string> match_labels = 2;
 }
 
 message QueryTimeSeriesRequest {
   repeated TimeSeriesQuery queries = 1;
   int64 from_unix = 2;
   int64 to_unix = 3;
-  int32 step_seconds = 4;               // downsampling bucket (e.g. 5, 60, 300)
+  int32 step_seconds = 4;
 }
 
 message TimeSeriesPoint {
@@ -265,6 +462,8 @@ message QueryTimeSeriesResponse {
   repeated TimeSeries series = 1;
 }
 
+// DDNS
+
 message GetDDNSStatusRequest {}
 
 message DDNSHistoryRecord {
@@ -273,7 +472,7 @@ message DDNSHistoryRecord {
   string provider = 3;
   string ipv4 = 4;
   string ipv6 = 5;
-  string status = 6; // "success", "failure"
+  string status = 6;
   string message = 7;
 }
 
@@ -284,7 +483,7 @@ message GetDDNSStatusResponse {
   string current_ipv4 = 4;
   string current_ipv6 = 5;
   int64 last_sync_unix = 6;
-  string last_sync_status = 7; // "success", "failure", "pending", "disabled"
+  string last_sync_status = 7;
   string last_sync_message = 8;
   int64 check_interval_seconds = 9;
   repeated DDNSHistoryRecord history = 10;
@@ -299,6 +498,8 @@ message SyncDDNSResponse {
   string message = 2;
   GetDDNSStatusResponse status = 3;
 }
+
+// Devices & DNS config
 
 message ConfigDevice {
   string id = 1;
@@ -316,6 +517,7 @@ message UpsertConfigDeviceRequest {
 
 message UpsertConfigDeviceResponse {
   ConfigDevice device = 1;
+  ReloadStatus reload_status = 2;
 }
 
 message DeleteConfigDeviceRequest {
@@ -324,6 +526,7 @@ message DeleteConfigDeviceRequest {
 
 message DeleteConfigDeviceResponse {
   bool success = 1;
+  ReloadStatus reload_status = 2;
 }
 
 message ConfigDnsRecord {
@@ -344,6 +547,7 @@ message UpsertConfigDnsRecordRequest {
 
 message UpsertConfigDnsRecordResponse {
   ConfigDnsRecord record = 1;
+  ReloadStatus reload_status = 2;
 }
 
 message DeleteConfigDnsRecordRequest {
@@ -352,4 +556,116 @@ message DeleteConfigDnsRecordRequest {
 
 message DeleteConfigDnsRecordResponse {
   bool success = 1;
+  ReloadStatus reload_status = 2;
+}
+
+// nftables sets
+
+message NftablesSetStatus {
+  string name = 1;
+  string type = 2; // "mac" or "ip"
+  string nft_typeof = 3;
+  repeated string tags = 4;
+  repeated string exclude_tags = 5;
+  repeated string devices = 6;
+  string description = 7;
+  repeated string elements = 8;
+}
+
+message ListNftablesSetsRequest {}
+
+message ListNftablesSetsResponse {
+  repeated NftablesSetStatus sets = 1;
+  ReloadStatus reload_status = 2;
+}
+
+// Overrides
+
+message ListOverridesRequest {}
+
+message ListOverridesResponse {
+  repeated DeviceOverride overrides = 1;
+}
+
+message CreateOverrideRequest {
+  string mac = 1;
+  string ip = 2;
+  string tag = 3;
+  string action = 4; // "add" or "remove"
+  string reason = 5;
+  int64 duration_seconds = 6; // 0 = indefinite
+}
+
+message CreateOverrideResponse {
+  DeviceOverride override = 1;
+  ReloadStatus reload_status = 2;
+}
+
+message DeleteOverrideRequest {
+  int64 id = 1;
+}
+
+message DeleteOverrideResponse {
+  bool success = 1;
+  ReloadStatus reload_status = 2;
+}
+
+// Schedules
+
+message TagSchedule {
+  int64 id = 1;
+  string name = 2;
+  string target_type = 3; // "device" or "tag"
+  string target_value = 4;
+  string tag = 5;
+  string action = 6; // "add" or "remove"
+  repeated int32 days_of_week = 7; // 0=Sun..6=Sat
+  string start_time = 8; // "HH:MM"
+  string end_time = 9;   // "HH:MM"
+  bool enabled = 10;
+  bool active_now = 11;
+  int64 created_at_unix = 12;
+}
+
+message ListSchedulesRequest {}
+
+message ListSchedulesResponse {
+  repeated TagSchedule schedules = 1;
+}
+
+message UpsertScheduleRequest {
+  TagSchedule schedule = 1;
+}
+
+message UpsertScheduleResponse {
+  TagSchedule schedule = 1;
+  ReloadStatus reload_status = 2;
+}
+
+message DeleteScheduleRequest {
+  int64 id = 1;
+}
+
+message DeleteScheduleResponse {
+  bool success = 1;
+  ReloadStatus reload_status = 2;
+}
+
+// Audit log
+
+message AuditEntry {
+  int64 id = 1;
+  int64 timestamp_unix = 2;
+  string actor = 3;
+  string action = 4;
+  string target = 5;
+  string details = 6;
+}
+
+message ListAuditLogRequest {
+  int32 limit = 1;
+}
+
+message ListAuditLogResponse {
+  repeated AuditEntry entries = 1;
 }

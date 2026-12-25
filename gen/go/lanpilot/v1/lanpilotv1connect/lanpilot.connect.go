@@ -33,6 +33,13 @@ const (
 // reflection-formatted method names, remove the leading slash and convert the remaining slash to a
 // period.
 const (
+	// LanpilotServiceGetAuthStatusProcedure is the fully-qualified name of the LanpilotService's
+	// GetAuthStatus RPC.
+	LanpilotServiceGetAuthStatusProcedure = "/lanpilot.v1.LanpilotService/GetAuthStatus"
+	// LanpilotServiceLoginProcedure is the fully-qualified name of the LanpilotService's Login RPC.
+	LanpilotServiceLoginProcedure = "/lanpilot.v1.LanpilotService/Login"
+	// LanpilotServiceLogoutProcedure is the fully-qualified name of the LanpilotService's Logout RPC.
+	LanpilotServiceLogoutProcedure = "/lanpilot.v1.LanpilotService/Logout"
 	// LanpilotServiceGetOverviewProcedure is the fully-qualified name of the LanpilotService's
 	// GetOverview RPC.
 	LanpilotServiceGetOverviewProcedure = "/lanpilot.v1.LanpilotService/GetOverview"
@@ -42,6 +49,21 @@ const (
 	// LanpilotServiceGetInternetHealthProcedure is the fully-qualified name of the LanpilotService's
 	// GetInternetHealth RPC.
 	LanpilotServiceGetInternetHealthProcedure = "/lanpilot.v1.LanpilotService/GetInternetHealth"
+	// LanpilotServiceGetSystemHealthProcedure is the fully-qualified name of the LanpilotService's
+	// GetSystemHealth RPC.
+	LanpilotServiceGetSystemHealthProcedure = "/lanpilot.v1.LanpilotService/GetSystemHealth"
+	// LanpilotServiceReloadConfigProcedure is the fully-qualified name of the LanpilotService's
+	// ReloadConfig RPC.
+	LanpilotServiceReloadConfigProcedure = "/lanpilot.v1.LanpilotService/ReloadConfig"
+	// LanpilotServiceListDhcpLeasesProcedure is the fully-qualified name of the LanpilotService's
+	// ListDhcpLeases RPC.
+	LanpilotServiceListDhcpLeasesProcedure = "/lanpilot.v1.LanpilotService/ListDhcpLeases"
+	// LanpilotServiceListConnectionsProcedure is the fully-qualified name of the LanpilotService's
+	// ListConnections RPC.
+	LanpilotServiceListConnectionsProcedure = "/lanpilot.v1.LanpilotService/ListConnections"
+	// LanpilotServiceGetTailscaleStatusProcedure is the fully-qualified name of the LanpilotService's
+	// GetTailscaleStatus RPC.
+	LanpilotServiceGetTailscaleStatusProcedure = "/lanpilot.v1.LanpilotService/GetTailscaleStatus"
 	// LanpilotServiceStreamLiveStatsProcedure is the fully-qualified name of the LanpilotService's
 	// StreamLiveStats RPC.
 	LanpilotServiceStreamLiveStatsProcedure = "/lanpilot.v1.LanpilotService/StreamLiveStats"
@@ -75,23 +97,61 @@ const (
 	// LanpilotServiceDeleteConfigDnsRecordProcedure is the fully-qualified name of the
 	// LanpilotService's DeleteConfigDnsRecord RPC.
 	LanpilotServiceDeleteConfigDnsRecordProcedure = "/lanpilot.v1.LanpilotService/DeleteConfigDnsRecord"
+	// LanpilotServiceListNftablesSetsProcedure is the fully-qualified name of the LanpilotService's
+	// ListNftablesSets RPC.
+	LanpilotServiceListNftablesSetsProcedure = "/lanpilot.v1.LanpilotService/ListNftablesSets"
+	// LanpilotServiceListOverridesProcedure is the fully-qualified name of the LanpilotService's
+	// ListOverrides RPC.
+	LanpilotServiceListOverridesProcedure = "/lanpilot.v1.LanpilotService/ListOverrides"
+	// LanpilotServiceCreateOverrideProcedure is the fully-qualified name of the LanpilotService's
+	// CreateOverride RPC.
+	LanpilotServiceCreateOverrideProcedure = "/lanpilot.v1.LanpilotService/CreateOverride"
+	// LanpilotServiceDeleteOverrideProcedure is the fully-qualified name of the LanpilotService's
+	// DeleteOverride RPC.
+	LanpilotServiceDeleteOverrideProcedure = "/lanpilot.v1.LanpilotService/DeleteOverride"
+	// LanpilotServiceListSchedulesProcedure is the fully-qualified name of the LanpilotService's
+	// ListSchedules RPC.
+	LanpilotServiceListSchedulesProcedure = "/lanpilot.v1.LanpilotService/ListSchedules"
+	// LanpilotServiceUpsertScheduleProcedure is the fully-qualified name of the LanpilotService's
+	// UpsertSchedule RPC.
+	LanpilotServiceUpsertScheduleProcedure = "/lanpilot.v1.LanpilotService/UpsertSchedule"
+	// LanpilotServiceDeleteScheduleProcedure is the fully-qualified name of the LanpilotService's
+	// DeleteSchedule RPC.
+	LanpilotServiceDeleteScheduleProcedure = "/lanpilot.v1.LanpilotService/DeleteSchedule"
+	// LanpilotServiceListAuditLogProcedure is the fully-qualified name of the LanpilotService's
+	// ListAuditLog RPC.
+	LanpilotServiceListAuditLogProcedure = "/lanpilot.v1.LanpilotService/ListAuditLog"
 )
 
 // LanpilotServiceClient is a client for the lanpilot.v1.LanpilotService service.
 type LanpilotServiceClient interface {
+	// Authentication (public RPCs)
+	GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error)
+	Login(context.Context, *connect.Request[v1.LoginRequest]) (*connect.Response[v1.LoginResponse], error)
+	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 	// Get overview status, summary counters, and current bandwidth rates.
 	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
-	// List discovered ARP devices with cached hostnames and per-device traffic stats.
+	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
 	// Get internet connectivity targets, status, and latency diagnostics.
 	GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error)
+	// Get lightweight router system health, interface states, and config reload status.
+	GetSystemHealth(context.Context, *connect.Request[v1.GetSystemHealthRequest]) (*connect.Response[v1.GetSystemHealthResponse], error)
+	// Force validation and reload of dnsmasq and nftables outputs.
+	ReloadConfig(context.Context, *connect.Request[v1.ReloadConfigRequest]) (*connect.Response[v1.ReloadConfigResponse], error)
+	// List active dnsmasq DHCP leases joined with device inventory status.
+	ListDhcpLeases(context.Context, *connect.Request[v1.ListDhcpLeasesRequest]) (*connect.Response[v1.ListDhcpLeasesResponse], error)
+	// Read active connections on-demand from /proc/net/nf_conntrack.
+	ListConnections(context.Context, *connect.Request[v1.ListConnectionsRequest]) (*connect.Response[v1.ListConnectionsResponse], error)
+	// Read-only Tailscale status and peers.
+	GetTailscaleStatus(context.Context, *connect.Request[v1.GetTailscaleStatusRequest]) (*connect.Response[v1.GetTailscaleStatusResponse], error)
 	// Server-streaming RPC emitting periodic snapshots for real-time live graphs.
 	StreamLiveStats(context.Context, *connect.Request[v1.StreamLiveStatsRequest]) (*connect.ServerStreamForClient[v1.LiveStatsResponse], error)
 	// Query historical time series from the embedded SQLite TSDB with server-side downsampling.
 	QueryTimeSeries(context.Context, *connect.Request[v1.QueryTimeSeriesRequest]) (*connect.Response[v1.QueryTimeSeriesResponse], error)
 	// Ping a specific LAN device on-demand and measure round-trip latency, jitter, and packet loss.
 	PingDevice(context.Context, *connect.Request[v1.PingDeviceRequest]) (*connect.Response[v1.PingDeviceResponse], error)
-	// Send Wake-on-LAN magic packet to wake up a sleeping LAN device.
+	// Send Wake-on-LAN magic packet (UDP port 9) to wake up a sleeping LAN device.
 	WakeOnLan(context.Context, *connect.Request[v1.WakeOnLanRequest]) (*connect.Response[v1.WakeOnLanResponse], error)
 	// Get dynamic DNS status, current WAN IPs, and update history.
 	GetDDNSStatus(context.Context, *connect.Request[v1.GetDDNSStatusRequest]) (*connect.Response[v1.GetDDNSStatusResponse], error)
@@ -107,6 +167,18 @@ type LanpilotServiceClient interface {
 	UpsertConfigDnsRecord(context.Context, *connect.Request[v1.UpsertConfigDnsRecordRequest]) (*connect.Response[v1.UpsertConfigDnsRecordResponse], error)
 	// Delete a custom DNS record from devices.yaml
 	DeleteConfigDnsRecord(context.Context, *connect.Request[v1.DeleteConfigDnsRecordRequest]) (*connect.Response[v1.DeleteConfigDnsRecordResponse], error)
+	// List configured nftables sets and their current resolved members.
+	ListNftablesSets(context.Context, *connect.Request[v1.ListNftablesSetsRequest]) (*connect.Response[v1.ListNftablesSetsResponse], error)
+	// Runtime tag overrides stored in SQLite (temporary pause / allow internet).
+	ListOverrides(context.Context, *connect.Request[v1.ListOverridesRequest]) (*connect.Response[v1.ListOverridesResponse], error)
+	CreateOverride(context.Context, *connect.Request[v1.CreateOverrideRequest]) (*connect.Response[v1.CreateOverrideResponse], error)
+	DeleteOverride(context.Context, *connect.Request[v1.DeleteOverrideRequest]) (*connect.Response[v1.DeleteOverrideResponse], error)
+	// Recurring tag schedules stored in SQLite (e.g. bedtime pause windows).
+	ListSchedules(context.Context, *connect.Request[v1.ListSchedulesRequest]) (*connect.Response[v1.ListSchedulesResponse], error)
+	UpsertSchedule(context.Context, *connect.Request[v1.UpsertScheduleRequest]) (*connect.Response[v1.UpsertScheduleResponse], error)
+	DeleteSchedule(context.Context, *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error)
+	// Audit log of control-plane changes and actions.
+	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
 }
 
 // NewLanpilotServiceClient constructs a client for the lanpilot.v1.LanpilotService service. By
@@ -120,6 +192,24 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 	baseURL = strings.TrimRight(baseURL, "/")
 	lanpilotServiceMethods := v1.File_lanpilot_v1_lanpilot_proto.Services().ByName("LanpilotService").Methods()
 	return &lanpilotServiceClient{
+		getAuthStatus: connect.NewClient[v1.GetAuthStatusRequest, v1.GetAuthStatusResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetAuthStatusProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetAuthStatus")),
+			connect.WithClientOptions(opts...),
+		),
+		login: connect.NewClient[v1.LoginRequest, v1.LoginResponse](
+			httpClient,
+			baseURL+LanpilotServiceLoginProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("Login")),
+			connect.WithClientOptions(opts...),
+		),
+		logout: connect.NewClient[v1.LogoutRequest, v1.LogoutResponse](
+			httpClient,
+			baseURL+LanpilotServiceLogoutProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("Logout")),
+			connect.WithClientOptions(opts...),
+		),
 		getOverview: connect.NewClient[v1.GetOverviewRequest, v1.GetOverviewResponse](
 			httpClient,
 			baseURL+LanpilotServiceGetOverviewProcedure,
@@ -136,6 +226,36 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			httpClient,
 			baseURL+LanpilotServiceGetInternetHealthProcedure,
 			connect.WithSchema(lanpilotServiceMethods.ByName("GetInternetHealth")),
+			connect.WithClientOptions(opts...),
+		),
+		getSystemHealth: connect.NewClient[v1.GetSystemHealthRequest, v1.GetSystemHealthResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetSystemHealthProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetSystemHealth")),
+			connect.WithClientOptions(opts...),
+		),
+		reloadConfig: connect.NewClient[v1.ReloadConfigRequest, v1.ReloadConfigResponse](
+			httpClient,
+			baseURL+LanpilotServiceReloadConfigProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ReloadConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		listDhcpLeases: connect.NewClient[v1.ListDhcpLeasesRequest, v1.ListDhcpLeasesResponse](
+			httpClient,
+			baseURL+LanpilotServiceListDhcpLeasesProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListDhcpLeases")),
+			connect.WithClientOptions(opts...),
+		),
+		listConnections: connect.NewClient[v1.ListConnectionsRequest, v1.ListConnectionsResponse](
+			httpClient,
+			baseURL+LanpilotServiceListConnectionsProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListConnections")),
+			connect.WithClientOptions(opts...),
+		),
+		getTailscaleStatus: connect.NewClient[v1.GetTailscaleStatusRequest, v1.GetTailscaleStatusResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetTailscaleStatusProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetTailscaleStatus")),
 			connect.WithClientOptions(opts...),
 		),
 		streamLiveStats: connect.NewClient[v1.StreamLiveStatsRequest, v1.LiveStatsResponse](
@@ -204,14 +324,70 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(lanpilotServiceMethods.ByName("DeleteConfigDnsRecord")),
 			connect.WithClientOptions(opts...),
 		),
+		listNftablesSets: connect.NewClient[v1.ListNftablesSetsRequest, v1.ListNftablesSetsResponse](
+			httpClient,
+			baseURL+LanpilotServiceListNftablesSetsProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListNftablesSets")),
+			connect.WithClientOptions(opts...),
+		),
+		listOverrides: connect.NewClient[v1.ListOverridesRequest, v1.ListOverridesResponse](
+			httpClient,
+			baseURL+LanpilotServiceListOverridesProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListOverrides")),
+			connect.WithClientOptions(opts...),
+		),
+		createOverride: connect.NewClient[v1.CreateOverrideRequest, v1.CreateOverrideResponse](
+			httpClient,
+			baseURL+LanpilotServiceCreateOverrideProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("CreateOverride")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteOverride: connect.NewClient[v1.DeleteOverrideRequest, v1.DeleteOverrideResponse](
+			httpClient,
+			baseURL+LanpilotServiceDeleteOverrideProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("DeleteOverride")),
+			connect.WithClientOptions(opts...),
+		),
+		listSchedules: connect.NewClient[v1.ListSchedulesRequest, v1.ListSchedulesResponse](
+			httpClient,
+			baseURL+LanpilotServiceListSchedulesProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListSchedules")),
+			connect.WithClientOptions(opts...),
+		),
+		upsertSchedule: connect.NewClient[v1.UpsertScheduleRequest, v1.UpsertScheduleResponse](
+			httpClient,
+			baseURL+LanpilotServiceUpsertScheduleProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("UpsertSchedule")),
+			connect.WithClientOptions(opts...),
+		),
+		deleteSchedule: connect.NewClient[v1.DeleteScheduleRequest, v1.DeleteScheduleResponse](
+			httpClient,
+			baseURL+LanpilotServiceDeleteScheduleProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("DeleteSchedule")),
+			connect.WithClientOptions(opts...),
+		),
+		listAuditLog: connect.NewClient[v1.ListAuditLogRequest, v1.ListAuditLogResponse](
+			httpClient,
+			baseURL+LanpilotServiceListAuditLogProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListAuditLog")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
 // lanpilotServiceClient implements LanpilotServiceClient.
 type lanpilotServiceClient struct {
+	getAuthStatus         *connect.Client[v1.GetAuthStatusRequest, v1.GetAuthStatusResponse]
+	login                 *connect.Client[v1.LoginRequest, v1.LoginResponse]
+	logout                *connect.Client[v1.LogoutRequest, v1.LogoutResponse]
 	getOverview           *connect.Client[v1.GetOverviewRequest, v1.GetOverviewResponse]
 	listDevices           *connect.Client[v1.ListDevicesRequest, v1.ListDevicesResponse]
 	getInternetHealth     *connect.Client[v1.GetInternetHealthRequest, v1.GetInternetHealthResponse]
+	getSystemHealth       *connect.Client[v1.GetSystemHealthRequest, v1.GetSystemHealthResponse]
+	reloadConfig          *connect.Client[v1.ReloadConfigRequest, v1.ReloadConfigResponse]
+	listDhcpLeases        *connect.Client[v1.ListDhcpLeasesRequest, v1.ListDhcpLeasesResponse]
+	listConnections       *connect.Client[v1.ListConnectionsRequest, v1.ListConnectionsResponse]
+	getTailscaleStatus    *connect.Client[v1.GetTailscaleStatusRequest, v1.GetTailscaleStatusResponse]
 	streamLiveStats       *connect.Client[v1.StreamLiveStatsRequest, v1.LiveStatsResponse]
 	queryTimeSeries       *connect.Client[v1.QueryTimeSeriesRequest, v1.QueryTimeSeriesResponse]
 	pingDevice            *connect.Client[v1.PingDeviceRequest, v1.PingDeviceResponse]
@@ -223,6 +399,29 @@ type lanpilotServiceClient struct {
 	listConfigDnsRecords  *connect.Client[v1.ListConfigDnsRecordsRequest, v1.ListConfigDnsRecordsResponse]
 	upsertConfigDnsRecord *connect.Client[v1.UpsertConfigDnsRecordRequest, v1.UpsertConfigDnsRecordResponse]
 	deleteConfigDnsRecord *connect.Client[v1.DeleteConfigDnsRecordRequest, v1.DeleteConfigDnsRecordResponse]
+	listNftablesSets      *connect.Client[v1.ListNftablesSetsRequest, v1.ListNftablesSetsResponse]
+	listOverrides         *connect.Client[v1.ListOverridesRequest, v1.ListOverridesResponse]
+	createOverride        *connect.Client[v1.CreateOverrideRequest, v1.CreateOverrideResponse]
+	deleteOverride        *connect.Client[v1.DeleteOverrideRequest, v1.DeleteOverrideResponse]
+	listSchedules         *connect.Client[v1.ListSchedulesRequest, v1.ListSchedulesResponse]
+	upsertSchedule        *connect.Client[v1.UpsertScheduleRequest, v1.UpsertScheduleResponse]
+	deleteSchedule        *connect.Client[v1.DeleteScheduleRequest, v1.DeleteScheduleResponse]
+	listAuditLog          *connect.Client[v1.ListAuditLogRequest, v1.ListAuditLogResponse]
+}
+
+// GetAuthStatus calls lanpilot.v1.LanpilotService.GetAuthStatus.
+func (c *lanpilotServiceClient) GetAuthStatus(ctx context.Context, req *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error) {
+	return c.getAuthStatus.CallUnary(ctx, req)
+}
+
+// Login calls lanpilot.v1.LanpilotService.Login.
+func (c *lanpilotServiceClient) Login(ctx context.Context, req *connect.Request[v1.LoginRequest]) (*connect.Response[v1.LoginResponse], error) {
+	return c.login.CallUnary(ctx, req)
+}
+
+// Logout calls lanpilot.v1.LanpilotService.Logout.
+func (c *lanpilotServiceClient) Logout(ctx context.Context, req *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
+	return c.logout.CallUnary(ctx, req)
 }
 
 // GetOverview calls lanpilot.v1.LanpilotService.GetOverview.
@@ -238,6 +437,31 @@ func (c *lanpilotServiceClient) ListDevices(ctx context.Context, req *connect.Re
 // GetInternetHealth calls lanpilot.v1.LanpilotService.GetInternetHealth.
 func (c *lanpilotServiceClient) GetInternetHealth(ctx context.Context, req *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error) {
 	return c.getInternetHealth.CallUnary(ctx, req)
+}
+
+// GetSystemHealth calls lanpilot.v1.LanpilotService.GetSystemHealth.
+func (c *lanpilotServiceClient) GetSystemHealth(ctx context.Context, req *connect.Request[v1.GetSystemHealthRequest]) (*connect.Response[v1.GetSystemHealthResponse], error) {
+	return c.getSystemHealth.CallUnary(ctx, req)
+}
+
+// ReloadConfig calls lanpilot.v1.LanpilotService.ReloadConfig.
+func (c *lanpilotServiceClient) ReloadConfig(ctx context.Context, req *connect.Request[v1.ReloadConfigRequest]) (*connect.Response[v1.ReloadConfigResponse], error) {
+	return c.reloadConfig.CallUnary(ctx, req)
+}
+
+// ListDhcpLeases calls lanpilot.v1.LanpilotService.ListDhcpLeases.
+func (c *lanpilotServiceClient) ListDhcpLeases(ctx context.Context, req *connect.Request[v1.ListDhcpLeasesRequest]) (*connect.Response[v1.ListDhcpLeasesResponse], error) {
+	return c.listDhcpLeases.CallUnary(ctx, req)
+}
+
+// ListConnections calls lanpilot.v1.LanpilotService.ListConnections.
+func (c *lanpilotServiceClient) ListConnections(ctx context.Context, req *connect.Request[v1.ListConnectionsRequest]) (*connect.Response[v1.ListConnectionsResponse], error) {
+	return c.listConnections.CallUnary(ctx, req)
+}
+
+// GetTailscaleStatus calls lanpilot.v1.LanpilotService.GetTailscaleStatus.
+func (c *lanpilotServiceClient) GetTailscaleStatus(ctx context.Context, req *connect.Request[v1.GetTailscaleStatusRequest]) (*connect.Response[v1.GetTailscaleStatusResponse], error) {
+	return c.getTailscaleStatus.CallUnary(ctx, req)
 }
 
 // StreamLiveStats calls lanpilot.v1.LanpilotService.StreamLiveStats.
@@ -295,21 +519,75 @@ func (c *lanpilotServiceClient) DeleteConfigDnsRecord(ctx context.Context, req *
 	return c.deleteConfigDnsRecord.CallUnary(ctx, req)
 }
 
+// ListNftablesSets calls lanpilot.v1.LanpilotService.ListNftablesSets.
+func (c *lanpilotServiceClient) ListNftablesSets(ctx context.Context, req *connect.Request[v1.ListNftablesSetsRequest]) (*connect.Response[v1.ListNftablesSetsResponse], error) {
+	return c.listNftablesSets.CallUnary(ctx, req)
+}
+
+// ListOverrides calls lanpilot.v1.LanpilotService.ListOverrides.
+func (c *lanpilotServiceClient) ListOverrides(ctx context.Context, req *connect.Request[v1.ListOverridesRequest]) (*connect.Response[v1.ListOverridesResponse], error) {
+	return c.listOverrides.CallUnary(ctx, req)
+}
+
+// CreateOverride calls lanpilot.v1.LanpilotService.CreateOverride.
+func (c *lanpilotServiceClient) CreateOverride(ctx context.Context, req *connect.Request[v1.CreateOverrideRequest]) (*connect.Response[v1.CreateOverrideResponse], error) {
+	return c.createOverride.CallUnary(ctx, req)
+}
+
+// DeleteOverride calls lanpilot.v1.LanpilotService.DeleteOverride.
+func (c *lanpilotServiceClient) DeleteOverride(ctx context.Context, req *connect.Request[v1.DeleteOverrideRequest]) (*connect.Response[v1.DeleteOverrideResponse], error) {
+	return c.deleteOverride.CallUnary(ctx, req)
+}
+
+// ListSchedules calls lanpilot.v1.LanpilotService.ListSchedules.
+func (c *lanpilotServiceClient) ListSchedules(ctx context.Context, req *connect.Request[v1.ListSchedulesRequest]) (*connect.Response[v1.ListSchedulesResponse], error) {
+	return c.listSchedules.CallUnary(ctx, req)
+}
+
+// UpsertSchedule calls lanpilot.v1.LanpilotService.UpsertSchedule.
+func (c *lanpilotServiceClient) UpsertSchedule(ctx context.Context, req *connect.Request[v1.UpsertScheduleRequest]) (*connect.Response[v1.UpsertScheduleResponse], error) {
+	return c.upsertSchedule.CallUnary(ctx, req)
+}
+
+// DeleteSchedule calls lanpilot.v1.LanpilotService.DeleteSchedule.
+func (c *lanpilotServiceClient) DeleteSchedule(ctx context.Context, req *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error) {
+	return c.deleteSchedule.CallUnary(ctx, req)
+}
+
+// ListAuditLog calls lanpilot.v1.LanpilotService.ListAuditLog.
+func (c *lanpilotServiceClient) ListAuditLog(ctx context.Context, req *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error) {
+	return c.listAuditLog.CallUnary(ctx, req)
+}
+
 // LanpilotServiceHandler is an implementation of the lanpilot.v1.LanpilotService service.
 type LanpilotServiceHandler interface {
+	// Authentication (public RPCs)
+	GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error)
+	Login(context.Context, *connect.Request[v1.LoginRequest]) (*connect.Response[v1.LoginResponse], error)
+	Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error)
 	// Get overview status, summary counters, and current bandwidth rates.
 	GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error)
-	// List discovered ARP devices with cached hostnames and per-device traffic stats.
+	// List discovered ARP devices with cached hostnames, DHCP leases, overrides, and traffic stats.
 	ListDevices(context.Context, *connect.Request[v1.ListDevicesRequest]) (*connect.Response[v1.ListDevicesResponse], error)
 	// Get internet connectivity targets, status, and latency diagnostics.
 	GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error)
+	// Get lightweight router system health, interface states, and config reload status.
+	GetSystemHealth(context.Context, *connect.Request[v1.GetSystemHealthRequest]) (*connect.Response[v1.GetSystemHealthResponse], error)
+	// Force validation and reload of dnsmasq and nftables outputs.
+	ReloadConfig(context.Context, *connect.Request[v1.ReloadConfigRequest]) (*connect.Response[v1.ReloadConfigResponse], error)
+	// List active dnsmasq DHCP leases joined with device inventory status.
+	ListDhcpLeases(context.Context, *connect.Request[v1.ListDhcpLeasesRequest]) (*connect.Response[v1.ListDhcpLeasesResponse], error)
+	// Read active connections on-demand from /proc/net/nf_conntrack.
+	ListConnections(context.Context, *connect.Request[v1.ListConnectionsRequest]) (*connect.Response[v1.ListConnectionsResponse], error)
+	// Read-only Tailscale status and peers.
+	GetTailscaleStatus(context.Context, *connect.Request[v1.GetTailscaleStatusRequest]) (*connect.Response[v1.GetTailscaleStatusResponse], error)
 	// Server-streaming RPC emitting periodic snapshots for real-time live graphs.
 	StreamLiveStats(context.Context, *connect.Request[v1.StreamLiveStatsRequest], *connect.ServerStream[v1.LiveStatsResponse]) error
 	// Query historical time series from the embedded SQLite TSDB with server-side downsampling.
 	QueryTimeSeries(context.Context, *connect.Request[v1.QueryTimeSeriesRequest]) (*connect.Response[v1.QueryTimeSeriesResponse], error)
 	// Ping a specific LAN device on-demand and measure round-trip latency, jitter, and packet loss.
 	PingDevice(context.Context, *connect.Request[v1.PingDeviceRequest]) (*connect.Response[v1.PingDeviceResponse], error)
-	// Send Wake-on-LAN magic packet to wake up a sleeping LAN device.
+	// Send Wake-on-LAN magic packet (UDP port 9) to wake up a sleeping LAN device.
 	WakeOnLan(context.Context, *connect.Request[v1.WakeOnLanRequest]) (*connect.Response[v1.WakeOnLanResponse], error)
 	// Get dynamic DNS status, current WAN IPs, and update history.
 	GetDDNSStatus(context.Context, *connect.Request[v1.GetDDNSStatusRequest]) (*connect.Response[v1.GetDDNSStatusResponse], error)
@@ -325,6 +603,18 @@ type LanpilotServiceHandler interface {
 	UpsertConfigDnsRecord(context.Context, *connect.Request[v1.UpsertConfigDnsRecordRequest]) (*connect.Response[v1.UpsertConfigDnsRecordResponse], error)
 	// Delete a custom DNS record from devices.yaml
 	DeleteConfigDnsRecord(context.Context, *connect.Request[v1.DeleteConfigDnsRecordRequest]) (*connect.Response[v1.DeleteConfigDnsRecordResponse], error)
+	// List configured nftables sets and their current resolved members.
+	ListNftablesSets(context.Context, *connect.Request[v1.ListNftablesSetsRequest]) (*connect.Response[v1.ListNftablesSetsResponse], error)
+	// Runtime tag overrides stored in SQLite (temporary pause / allow internet).
+	ListOverrides(context.Context, *connect.Request[v1.ListOverridesRequest]) (*connect.Response[v1.ListOverridesResponse], error)
+	CreateOverride(context.Context, *connect.Request[v1.CreateOverrideRequest]) (*connect.Response[v1.CreateOverrideResponse], error)
+	DeleteOverride(context.Context, *connect.Request[v1.DeleteOverrideRequest]) (*connect.Response[v1.DeleteOverrideResponse], error)
+	// Recurring tag schedules stored in SQLite (e.g. bedtime pause windows).
+	ListSchedules(context.Context, *connect.Request[v1.ListSchedulesRequest]) (*connect.Response[v1.ListSchedulesResponse], error)
+	UpsertSchedule(context.Context, *connect.Request[v1.UpsertScheduleRequest]) (*connect.Response[v1.UpsertScheduleResponse], error)
+	DeleteSchedule(context.Context, *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error)
+	// Audit log of control-plane changes and actions.
+	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
 }
 
 // NewLanpilotServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -334,6 +624,24 @@ type LanpilotServiceHandler interface {
 // and JSON codecs. They also support gzip compression.
 func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.HandlerOption) (string, http.Handler) {
 	lanpilotServiceMethods := v1.File_lanpilot_v1_lanpilot_proto.Services().ByName("LanpilotService").Methods()
+	lanpilotServiceGetAuthStatusHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetAuthStatusProcedure,
+		svc.GetAuthStatus,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetAuthStatus")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceLoginHandler := connect.NewUnaryHandler(
+		LanpilotServiceLoginProcedure,
+		svc.Login,
+		connect.WithSchema(lanpilotServiceMethods.ByName("Login")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceLogoutHandler := connect.NewUnaryHandler(
+		LanpilotServiceLogoutProcedure,
+		svc.Logout,
+		connect.WithSchema(lanpilotServiceMethods.ByName("Logout")),
+		connect.WithHandlerOptions(opts...),
+	)
 	lanpilotServiceGetOverviewHandler := connect.NewUnaryHandler(
 		LanpilotServiceGetOverviewProcedure,
 		svc.GetOverview,
@@ -350,6 +658,36 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 		LanpilotServiceGetInternetHealthProcedure,
 		svc.GetInternetHealth,
 		connect.WithSchema(lanpilotServiceMethods.ByName("GetInternetHealth")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceGetSystemHealthHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetSystemHealthProcedure,
+		svc.GetSystemHealth,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetSystemHealth")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceReloadConfigHandler := connect.NewUnaryHandler(
+		LanpilotServiceReloadConfigProcedure,
+		svc.ReloadConfig,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ReloadConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListDhcpLeasesHandler := connect.NewUnaryHandler(
+		LanpilotServiceListDhcpLeasesProcedure,
+		svc.ListDhcpLeases,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListDhcpLeases")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListConnectionsHandler := connect.NewUnaryHandler(
+		LanpilotServiceListConnectionsProcedure,
+		svc.ListConnections,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListConnections")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceGetTailscaleStatusHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetTailscaleStatusProcedure,
+		svc.GetTailscaleStatus,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetTailscaleStatus")),
 		connect.WithHandlerOptions(opts...),
 	)
 	lanpilotServiceStreamLiveStatsHandler := connect.NewServerStreamHandler(
@@ -418,14 +756,78 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 		connect.WithSchema(lanpilotServiceMethods.ByName("DeleteConfigDnsRecord")),
 		connect.WithHandlerOptions(opts...),
 	)
+	lanpilotServiceListNftablesSetsHandler := connect.NewUnaryHandler(
+		LanpilotServiceListNftablesSetsProcedure,
+		svc.ListNftablesSets,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListNftablesSets")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListOverridesHandler := connect.NewUnaryHandler(
+		LanpilotServiceListOverridesProcedure,
+		svc.ListOverrides,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListOverrides")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceCreateOverrideHandler := connect.NewUnaryHandler(
+		LanpilotServiceCreateOverrideProcedure,
+		svc.CreateOverride,
+		connect.WithSchema(lanpilotServiceMethods.ByName("CreateOverride")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceDeleteOverrideHandler := connect.NewUnaryHandler(
+		LanpilotServiceDeleteOverrideProcedure,
+		svc.DeleteOverride,
+		connect.WithSchema(lanpilotServiceMethods.ByName("DeleteOverride")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListSchedulesHandler := connect.NewUnaryHandler(
+		LanpilotServiceListSchedulesProcedure,
+		svc.ListSchedules,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListSchedules")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceUpsertScheduleHandler := connect.NewUnaryHandler(
+		LanpilotServiceUpsertScheduleProcedure,
+		svc.UpsertSchedule,
+		connect.WithSchema(lanpilotServiceMethods.ByName("UpsertSchedule")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceDeleteScheduleHandler := connect.NewUnaryHandler(
+		LanpilotServiceDeleteScheduleProcedure,
+		svc.DeleteSchedule,
+		connect.WithSchema(lanpilotServiceMethods.ByName("DeleteSchedule")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListAuditLogHandler := connect.NewUnaryHandler(
+		LanpilotServiceListAuditLogProcedure,
+		svc.ListAuditLog,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListAuditLog")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/lanpilot.v1.LanpilotService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
+		case LanpilotServiceGetAuthStatusProcedure:
+			lanpilotServiceGetAuthStatusHandler.ServeHTTP(w, r)
+		case LanpilotServiceLoginProcedure:
+			lanpilotServiceLoginHandler.ServeHTTP(w, r)
+		case LanpilotServiceLogoutProcedure:
+			lanpilotServiceLogoutHandler.ServeHTTP(w, r)
 		case LanpilotServiceGetOverviewProcedure:
 			lanpilotServiceGetOverviewHandler.ServeHTTP(w, r)
 		case LanpilotServiceListDevicesProcedure:
 			lanpilotServiceListDevicesHandler.ServeHTTP(w, r)
 		case LanpilotServiceGetInternetHealthProcedure:
 			lanpilotServiceGetInternetHealthHandler.ServeHTTP(w, r)
+		case LanpilotServiceGetSystemHealthProcedure:
+			lanpilotServiceGetSystemHealthHandler.ServeHTTP(w, r)
+		case LanpilotServiceReloadConfigProcedure:
+			lanpilotServiceReloadConfigHandler.ServeHTTP(w, r)
+		case LanpilotServiceListDhcpLeasesProcedure:
+			lanpilotServiceListDhcpLeasesHandler.ServeHTTP(w, r)
+		case LanpilotServiceListConnectionsProcedure:
+			lanpilotServiceListConnectionsHandler.ServeHTTP(w, r)
+		case LanpilotServiceGetTailscaleStatusProcedure:
+			lanpilotServiceGetTailscaleStatusHandler.ServeHTTP(w, r)
 		case LanpilotServiceStreamLiveStatsProcedure:
 			lanpilotServiceStreamLiveStatsHandler.ServeHTTP(w, r)
 		case LanpilotServiceQueryTimeSeriesProcedure:
@@ -448,6 +850,22 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 			lanpilotServiceUpsertConfigDnsRecordHandler.ServeHTTP(w, r)
 		case LanpilotServiceDeleteConfigDnsRecordProcedure:
 			lanpilotServiceDeleteConfigDnsRecordHandler.ServeHTTP(w, r)
+		case LanpilotServiceListNftablesSetsProcedure:
+			lanpilotServiceListNftablesSetsHandler.ServeHTTP(w, r)
+		case LanpilotServiceListOverridesProcedure:
+			lanpilotServiceListOverridesHandler.ServeHTTP(w, r)
+		case LanpilotServiceCreateOverrideProcedure:
+			lanpilotServiceCreateOverrideHandler.ServeHTTP(w, r)
+		case LanpilotServiceDeleteOverrideProcedure:
+			lanpilotServiceDeleteOverrideHandler.ServeHTTP(w, r)
+		case LanpilotServiceListSchedulesProcedure:
+			lanpilotServiceListSchedulesHandler.ServeHTTP(w, r)
+		case LanpilotServiceUpsertScheduleProcedure:
+			lanpilotServiceUpsertScheduleHandler.ServeHTTP(w, r)
+		case LanpilotServiceDeleteScheduleProcedure:
+			lanpilotServiceDeleteScheduleHandler.ServeHTTP(w, r)
+		case LanpilotServiceListAuditLogProcedure:
+			lanpilotServiceListAuditLogHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -456,6 +874,18 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 
 // UnimplementedLanpilotServiceHandler returns CodeUnimplemented from all methods.
 type UnimplementedLanpilotServiceHandler struct{}
+
+func (UnimplementedLanpilotServiceHandler) GetAuthStatus(context.Context, *connect.Request[v1.GetAuthStatusRequest]) (*connect.Response[v1.GetAuthStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetAuthStatus is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) Login(context.Context, *connect.Request[v1.LoginRequest]) (*connect.Response[v1.LoginResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.Login is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) Logout(context.Context, *connect.Request[v1.LogoutRequest]) (*connect.Response[v1.LogoutResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.Logout is not implemented"))
+}
 
 func (UnimplementedLanpilotServiceHandler) GetOverview(context.Context, *connect.Request[v1.GetOverviewRequest]) (*connect.Response[v1.GetOverviewResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetOverview is not implemented"))
@@ -467,6 +897,26 @@ func (UnimplementedLanpilotServiceHandler) ListDevices(context.Context, *connect
 
 func (UnimplementedLanpilotServiceHandler) GetInternetHealth(context.Context, *connect.Request[v1.GetInternetHealthRequest]) (*connect.Response[v1.GetInternetHealthResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetInternetHealth is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) GetSystemHealth(context.Context, *connect.Request[v1.GetSystemHealthRequest]) (*connect.Response[v1.GetSystemHealthResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetSystemHealth is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ReloadConfig(context.Context, *connect.Request[v1.ReloadConfigRequest]) (*connect.Response[v1.ReloadConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ReloadConfig is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListDhcpLeases(context.Context, *connect.Request[v1.ListDhcpLeasesRequest]) (*connect.Response[v1.ListDhcpLeasesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListDhcpLeases is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListConnections(context.Context, *connect.Request[v1.ListConnectionsRequest]) (*connect.Response[v1.ListConnectionsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListConnections is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) GetTailscaleStatus(context.Context, *connect.Request[v1.GetTailscaleStatusRequest]) (*connect.Response[v1.GetTailscaleStatusResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetTailscaleStatus is not implemented"))
 }
 
 func (UnimplementedLanpilotServiceHandler) StreamLiveStats(context.Context, *connect.Request[v1.StreamLiveStatsRequest], *connect.ServerStream[v1.LiveStatsResponse]) error {
@@ -511,4 +961,36 @@ func (UnimplementedLanpilotServiceHandler) UpsertConfigDnsRecord(context.Context
 
 func (UnimplementedLanpilotServiceHandler) DeleteConfigDnsRecord(context.Context, *connect.Request[v1.DeleteConfigDnsRecordRequest]) (*connect.Response[v1.DeleteConfigDnsRecordResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.DeleteConfigDnsRecord is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListNftablesSets(context.Context, *connect.Request[v1.ListNftablesSetsRequest]) (*connect.Response[v1.ListNftablesSetsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListNftablesSets is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListOverrides(context.Context, *connect.Request[v1.ListOverridesRequest]) (*connect.Response[v1.ListOverridesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListOverrides is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) CreateOverride(context.Context, *connect.Request[v1.CreateOverrideRequest]) (*connect.Response[v1.CreateOverrideResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.CreateOverride is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) DeleteOverride(context.Context, *connect.Request[v1.DeleteOverrideRequest]) (*connect.Response[v1.DeleteOverrideResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.DeleteOverride is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListSchedules(context.Context, *connect.Request[v1.ListSchedulesRequest]) (*connect.Response[v1.ListSchedulesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListSchedules is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) UpsertSchedule(context.Context, *connect.Request[v1.UpsertScheduleRequest]) (*connect.Response[v1.UpsertScheduleResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.UpsertSchedule is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) DeleteSchedule(context.Context, *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.DeleteSchedule is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListAuditLog is not implemented"))
 }

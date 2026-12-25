@@ -288,7 +288,35 @@ func main() {
 		ddnsManager,
 		networkMgr,
 	)
+	routerService.SetDBPath(dbPath)
+
+	authMgr, err := api.NewAuthManager(
+		os.Getenv("AUTH_PASSWORD"),
+		os.Getenv("AUTH_PASSWORD_FILE"),
+		[]byte(os.Getenv("AUTH_SESSION_SECRET")),
+	)
+	if err != nil {
+		log.Fatalf("invalid auth configuration: %v", err)
+	}
+	if authMgr.Enabled() {
+		log.Printf("Password authentication enabled")
+	} else {
+		log.Printf("warn: AUTH_PASSWORD / AUTH_PASSWORD_FILE not set; running without authentication")
+	}
+	routerService.SetAuthManager(authMgr)
+
+	if networkMgr != nil {
+		networkMgr.SetOverridesProvider(func() []networkmgr.TagOverride {
+			return routerService.ComputeRuntimeTagOverrides(time.Now())
+		})
+		if err := networkMgr.ApplyRuntimeChanges(); err != nil {
+			log.Printf("warn: initial runtime policy apply failed: %v", err)
+		}
+	}
+	go routerService.StartPolicyLoop(ctx)
+
 	rpcPath, rpcHandler := lanpilotv1connect.NewLanpilotServiceHandler(routerService)
+	protectedRPCHandler := authMgr.WrapHTTP(rpcHandler)
 
 	port := os.Getenv("PORT")
 	if port == "" {
@@ -299,13 +327,23 @@ func main() {
 		host = "0.0.0.0"
 	}
 
+	var allowedOrigins []string
+	for _, o := range strings.Split(os.Getenv("CORS_ALLOWED_ORIGINS"), ",") {
+		o = strings.TrimSpace(o)
+		if o != "" {
+			allowedOrigins = append(allowedOrigins, o)
+		}
+	}
+
 	corsHandler := cors.New(cors.Options{
-		AllowedOrigins: []string{"*"},
-		AllowedMethods: []string{"GET", "POST", "OPTIONS"},
+		AllowedOrigins:   allowedOrigins,
+		AllowCredentials: len(allowedOrigins) > 0,
+		AllowedMethods:   []string{"GET", "POST", "OPTIONS"},
 		AllowedHeaders: []string{
 			"Accept-Encoding",
 			"Content-Encoding",
 			"Content-Type",
+			"Authorization",
 			"Connect-Protocol-Version",
 			"Connect-Timeout-Ms",
 			"Connect-Accept-Encoding",
@@ -324,7 +362,7 @@ func main() {
 	})
 
 	mux := http.NewServeMux()
-	mux.Handle(rpcPath, rpcHandler)
+	mux.Handle(rpcPath, protectedRPCHandler)
 	mux.Handle("/", web.Handler())
 
 	server := &http.Server{
