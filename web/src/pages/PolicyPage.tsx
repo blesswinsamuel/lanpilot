@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback } from 'react'
+import { useState } from 'react'
 import { toast } from 'sonner'
 import {
   AlertTriangle,
@@ -33,23 +33,31 @@ import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { InlineError } from '@/components/InlineError'
 import { useRootOutletContext } from '@/components/RootLayout'
+import {
+  useNftablesSetsQuery,
+  useOverridesQuery,
+  useSchedulesQuery,
+} from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
+import { errorMessage, isMacAddress, isReloadStatusError } from '@/lib/helpers'
 import { DAY_LABELS, formatDaysShort, formatRelativeTime } from '@/lib/format'
-import type {
-  DeviceOverride,
-  TagSchedule,
-  NftablesSetStatus,
-  ReloadStatus,
-} from '@/gen/lanpilot/v1/lanpilot_pb'
+import type { TagSchedule } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function PolicyPage() {
   const { fetchAllData, devices } = useRootOutletContext()
-  const [overrides, setOverrides] = useState<DeviceOverride[]>([])
-  const [schedules, setSchedules] = useState<TagSchedule[]>([])
-  const [sets, setSets] = useState<NftablesSetStatus[]>([])
-  const [reloadStatus, setReloadStatus] = useState<ReloadStatus | null>(null)
+  const overridesQuery = useOverridesQuery()
+  const schedulesQuery = useSchedulesQuery()
+  const setsQuery = useNftablesSetsQuery()
+
+  const overrides = overridesQuery.data ?? []
+  const schedules = schedulesQuery.data ?? []
+  const sets = setsQuery.data?.sets ?? []
+  const reloadStatus = setsQuery.data?.reloadStatus ?? null
   const [reloading, setReloading] = useState(false)
+  const [submitting, setSubmitting] = useState(false)
+  const [deleting, setDeleting] = useState(false)
 
   // Override dialog
   const [ovOpen, setOvOpen] = useState(false)
@@ -74,47 +82,39 @@ export function PolicyPage() {
     { kind: 'override'; id: bigint; label: string } | { kind: 'schedule'; id: bigint; label: string } | null
   >(null)
 
-  const load = useCallback(async () => {
-    try {
-      const [ovRes, scRes, setRes] = await Promise.all([
-        rpcClient.listOverrides({}),
-        rpcClient.listSchedules({}),
-        rpcClient.listNftablesSets({}),
-      ])
-      setOverrides(ovRes.overrides || [])
-      setSchedules(scRes.schedules || [])
-      setSets(setRes.sets || [])
-      setReloadStatus(setRes.reloadStatus || null)
-    } catch (err) {
-      console.error('Failed to load policies:', err)
-    }
-  }, [])
-
-  useEffect(() => {
-    load()
-  }, [load])
+  const load = async () => {
+    await Promise.all([overridesQuery.refetch(), schedulesQuery.refetch(), setsQuery.refetch()])
+  }
 
   const handleReload = async () => {
     setReloading(true)
     try {
       const res = await rpcClient.reloadConfig({})
-      if (res.reloadStatus) setReloadStatus(res.reloadStatus)
       if (res.success) toast.success('dnsmasq and nftables validated & reloaded')
       else toast.error(res.errorMessage || 'Reload reported errors')
       await load()
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Reload failed')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Reload failed'))
     } finally {
       setReloading(false)
     }
   }
 
+  const resetOverrideDialog = () => {
+    setOvTarget('')
+    setOvTag('paused')
+    setOvAction('add')
+    setOvDuration('3600')
+    setOvReason('')
+  }
+
   const handleCreateOverride = async () => {
     const trimmed = ovTarget.trim()
-    if (!trimmed) return
+    if (!trimmed || submitting) return
+    setSubmitting(true)
     try {
-      const isMac = trimmed.includes(':')
+      const isMac = isMacAddress(trimmed)
       await rpcClient.createOverride({
         mac: isMac ? trimmed : '',
         ip: isMac ? '' : trimmed,
@@ -125,17 +125,33 @@ export function PolicyPage() {
       })
       toast.success(`Override applied (${ovAction} ${ovTag})`)
       setOvOpen(false)
-      setOvTarget('')
-      setOvReason('')
+      resetOverrideDialog()
       await load()
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to apply override')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to apply override'))
+    } finally {
+      setSubmitting(false)
     }
   }
 
+  const resetScheduleDialog = () => {
+    setScName('')
+    setScTargetValue('')
+    setScTag('paused')
+    setScAction('add')
+    setScStart('21:00')
+    setScEnd('07:00')
+    setScDays(['0', '1', '2', '3', '4', '5', '6'])
+  }
+
   const handleUpsertSchedule = async () => {
-    if (!scName.trim() || !scTargetValue.trim()) return
+    if (!scName.trim() || !scTargetValue.trim() || submitting) return
+    if (scDays.length === 0) {
+      toast.error('Select at least one day of the week')
+      return
+    }
+    setSubmitting(true)
     try {
       await rpcClient.upsertSchedule({
         schedule: {
@@ -156,12 +172,13 @@ export function PolicyPage() {
       })
       toast.success(`Schedule "${scName.trim()}" saved`)
       setScOpen(false)
-      setScName('')
-      setScTargetValue('')
+      resetScheduleDialog()
       await load()
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to save schedule')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to save schedule'))
+    } finally {
+      setSubmitting(false)
     }
   }
 
@@ -172,13 +189,14 @@ export function PolicyPage() {
       })
       await load()
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to update schedule')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to update schedule'))
     }
   }
 
   const confirmDelete = async () => {
-    if (!deleteTarget) return
+    if (!deleteTarget || deleting) return
+    setDeleting(true)
     try {
       if (deleteTarget.kind === 'override') {
         await rpcClient.deleteOverride({ id: deleteTarget.id })
@@ -190,14 +208,15 @@ export function PolicyPage() {
       setDeleteTarget(null)
       await load()
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Delete failed')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Delete failed'))
+    } finally {
+      setDeleting(false)
     }
   }
 
-  const hasReloadErr = Boolean(
-    reloadStatus && (!reloadStatus.dnsmasqOk || !reloadStatus.nftablesOk || reloadStatus.configError)
-  )
+  const hasReloadErr = isReloadStatusError(reloadStatus)
+  const loadError = overridesQuery.error || schedulesQuery.error || setsQuery.error
 
   return (
     <div className="space-y-5">
@@ -247,6 +266,14 @@ export function PolicyPage() {
             )}
           </AlertDescription>
         </Alert>
+      )}
+
+      {loadError && (
+        <InlineError
+          title="Failed to load policy state"
+          message={errorMessage(loadError)}
+          onRetry={load}
+        />
       )}
 
       <Tabs defaultValue="overrides">
@@ -583,7 +610,14 @@ export function PolicyPage() {
       </Tabs>
 
       {/* Add Override Dialog */}
-      <Dialog open={ovOpen} onOpenChange={setOvOpen}>
+      <Dialog
+        open={ovOpen}
+        onOpenChange={(open) => {
+          if (submitting) return
+          setOvOpen(open)
+          if (!open) resetOverrideDialog()
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add Temporary Override</DialogTitle>
@@ -597,9 +631,17 @@ export function PolicyPage() {
               <Input
                 value={ovTarget}
                 onChange={(e) => setOvTarget(e.target.value)}
-                placeholder="aa:bb:cc:dd:ee:ff or 10.100.10.12"
+                list="policy-device-options"
+                placeholder="Select a device or paste MAC / IP"
                 className="font-mono text-xs"
               />
+              <datalist id="policy-device-options">
+                {devices.map((d) => (
+                  <option key={d.macAddr || d.ipAddr} value={d.macAddr || d.ipAddr}>
+                    {d.hostname || d.configName || d.ipAddr}
+                  </option>
+                ))}
+              </datalist>
             </div>
             <div className="grid grid-cols-2 gap-3">
               <div className="space-y-1.5">
@@ -649,18 +691,25 @@ export function PolicyPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setOvOpen(false)}>
+            <Button variant="outline" onClick={() => setOvOpen(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={handleCreateOverride} disabled={!ovTarget.trim()}>
-              Apply Override
+            <Button onClick={handleCreateOverride} disabled={!ovTarget.trim() || submitting}>
+              {submitting ? 'Applying…' : 'Apply Override'}
             </Button>
           </DialogFooter>
         </DialogContent>
       </Dialog>
 
       {/* Add Schedule Dialog */}
-      <Dialog open={scOpen} onOpenChange={setScOpen}>
+      <Dialog
+        open={scOpen}
+        onOpenChange={(open) => {
+          if (submitting) return
+          setScOpen(open)
+          if (!open) resetScheduleDialog()
+        }}
+      >
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>Add Recurring Schedule</DialogTitle>
@@ -751,11 +800,11 @@ export function PolicyPage() {
             </div>
           </div>
           <DialogFooter>
-            <Button variant="outline" onClick={() => setScOpen(false)}>
+            <Button variant="outline" onClick={() => setScOpen(false)} disabled={submitting}>
               Cancel
             </Button>
-            <Button onClick={handleUpsertSchedule} disabled={!scName.trim() || !scTargetValue.trim()}>
-              Save Schedule
+            <Button onClick={handleUpsertSchedule} disabled={!scName.trim() || !scTargetValue.trim() || submitting}>
+              {submitting ? 'Saving…' : 'Save Schedule'}
             </Button>
           </DialogFooter>
         </DialogContent>
@@ -763,11 +812,12 @@ export function PolicyPage() {
 
       <ConfirmDialog
         open={Boolean(deleteTarget)}
-        onOpenChange={(o) => !o && setDeleteTarget(null)}
+        onOpenChange={(o) => !o && !deleting && setDeleteTarget(null)}
         title={deleteTarget?.kind === 'override' ? 'Remove override?' : 'Delete schedule?'}
         description={`Remove "${deleteTarget?.label}"? This takes effect on the next reconciliation cycle.`}
         confirmLabel={deleteTarget?.kind === 'override' ? 'Remove' : 'Delete'}
         destructive
+        loading={deleting}
         onConfirm={confirmDelete}
       />
     </div>

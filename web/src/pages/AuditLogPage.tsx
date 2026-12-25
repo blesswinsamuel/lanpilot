@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { RefreshCw, ScrollText, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -7,30 +7,16 @@ import { Input } from '@/components/ui/input'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { PageHeader } from '@/components/PageHeader'
-import { rpcClient } from '@/lib/client'
+import { InlineError } from '@/components/InlineError'
+import { useAuditLogQuery } from '@/hooks/use-router-queries'
+import { errorMessage } from '@/lib/helpers'
 import { formatDateTime } from '@/lib/format'
-import type { AuditEntry } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function AuditLogPage() {
-  const [entries, setEntries] = useState<AuditEntry[]>([])
-  const [loading, setLoading] = useState(true)
+  const auditQuery = useAuditLogQuery(200)
+  const entries = auditQuery.data ?? []
+  const loading = auditQuery.isFetching
   const [search, setSearch] = useState('')
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await rpcClient.listAuditLog({ limit: 200 })
-      setEntries(res.entries || [])
-    } catch (err) {
-      console.error('Failed to load audit log:', err)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    load()
-  }, [load])
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -46,7 +32,7 @@ export function AuditLogPage() {
         title="Audit Log"
         description="Control-plane changes, overrides, schedules, Wake-on-LAN, and reloads"
         actions={
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={() => auditQuery.refetch()} disabled={loading}>
             <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
             Refresh
           </Button>
@@ -62,6 +48,14 @@ export function AuditLogPage() {
           className="h-8 pl-8 text-xs"
         />
       </div>
+
+      {auditQuery.isError && (
+        <InlineError
+          title="Failed to load audit log"
+          message={errorMessage(auditQuery.error)}
+          onRetry={() => auditQuery.refetch()}
+        />
+      )}
 
       <Card>
         <CardContent className="p-0">
@@ -116,7 +110,7 @@ export function AuditLogPage() {
                         {e.action}
                       </Badge>
                       <span className="font-mono text-[10px] text-muted-foreground">
-                        {formatDateTime(e.timestampUnix)}
+                        {e.actor} · {formatDateTime(e.timestampUnix)}
                       </span>
                     </div>
                     <div className="font-mono text-[11px] font-medium">{e.target}</div>

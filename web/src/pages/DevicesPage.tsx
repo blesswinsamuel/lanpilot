@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react'
+import { useEffect, useMemo, useRef, useState } from 'react'
 import { Link, useSearchParams } from 'react-router-dom'
 import { toast } from 'sonner'
 import { Laptop, Pencil, Plus, Power, Search } from 'lucide-react'
@@ -17,28 +17,36 @@ import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
 import { rpcClient } from '@/lib/client'
-import { getDeviceCategory } from '@/lib/device-icons'
+import { errorMessage, isDeviceOnline } from '@/lib/helpers'
+import { getDeviceCategory, isLocallyAdministeredMac } from '@/lib/device-icons'
 import { formatBytes, formatRate, formatRelativeTime } from '@/lib/format'
 import type { Device } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 type FilterTab = 'all' | 'online' | 'unknown' | 'paused' | 'configured' | 'offline'
 type SortKey = 'traffic' | 'name' | 'ip' | 'lastSeen'
+const VALID_TABS: FilterTab[] = ['all', 'online', 'unknown', 'paused', 'configured', 'offline']
 
 export function DevicesPage() {
   const { devices, fetchAllData, period } = useRootOutletContext()
   const [searchParams, setSearchParams] = useSearchParams()
-  const initialTab = (searchParams.get('filter') as FilterTab) || 'all'
-  const [tab, setTab] = useState<FilterTab>(initialTab)
+  const rawTab = searchParams.get('filter') as FilterTab | null
+  const tab: FilterTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'all'
   const [vlanFilter, setVlanFilter] = useState<string>('all')
   const [sortBy, setSortBy] = useState<SortKey>('traffic')
   const [search, setSearch] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [editingDevice, setEditingDevice] = useState<Device | null>(null)
   const [wakingMac, setWakingMac] = useState<string | null>(null)
+  const wakeTimerRef = useRef<number | null>(null)
+
+  useEffect(() => {
+    return () => {
+      if (wakeTimerRef.current !== null) window.clearTimeout(wakeTimerRef.current)
+    }
+  }, [])
 
   const handleTabChange = (v: string) => {
-    const next = v as FilterTab
-    setTab(next)
+    const next = VALID_TABS.includes(v as FilterTab) ? (v as FilterTab) : 'all'
     setSearchParams(
       (prev) => {
         const p = new URLSearchParams(prev)
@@ -65,7 +73,7 @@ export function DevicesPage() {
     let configured = 0
     let offline = 0
     for (const d of devices) {
-      const isOnline = d.status === 'active' || d.status === 'static'
+      const isOnline = isDeviceOnline(d)
       if (isOnline) online++
       else offline++
       if (!d.isConfigured) unknown++
@@ -132,10 +140,11 @@ export function DevicesPage() {
       } else {
         toast.error(res.errorMessage || 'Wake-on-LAN failed')
       }
-    } catch (err: any) {
-      toast.error(err?.message || 'Wake-on-LAN failed')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Wake-on-LAN failed'))
     } finally {
-      setTimeout(() => setWakingMac(null), 800)
+      if (wakeTimerRef.current !== null) window.clearTimeout(wakeTimerRef.current)
+      wakeTimerRef.current = window.setTimeout(() => setWakingMac(null), 800)
     }
   }
 
@@ -299,7 +308,14 @@ export function DevicesPage() {
                           <TableCell>{renderStatus(d)}</TableCell>
                           <TableCell className="font-mono text-xs">
                             <div>{d.ipAddr || '--'}</div>
-                            <div className="text-[11px] text-muted-foreground">{d.macAddr || '--'}</div>
+                            <div className="flex items-center gap-1.5 text-[11px] text-muted-foreground">
+                              <span>{d.macAddr || '--'}</span>
+                              {d.macAddr && isLocallyAdministeredMac(d.macAddr) && (
+                                <Badge variant="outline" className="px-1 py-0 text-[9px]">
+                                  Private MAC
+                                </Badge>
+                              )}
+                            </div>
                           </TableCell>
                           <TableCell>
                             <div className="flex max-w-[220px] flex-wrap gap-1">

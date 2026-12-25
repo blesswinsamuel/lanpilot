@@ -1,4 +1,3 @@
-import { useEffect, useState, useCallback } from 'react'
 import { RefreshCw, Waypoints } from 'lucide-react'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
@@ -7,29 +6,15 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
-import { rpcClient } from '@/lib/client'
+import { InlineError } from '@/components/InlineError'
+import { useTailscaleQuery } from '@/hooks/use-router-queries'
+import { errorMessage } from '@/lib/helpers'
 import { formatBytes, formatRelativeTime } from '@/lib/format'
-import type { GetTailscaleStatusResponse } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function TailscalePage() {
-  const [status, setStatus] = useState<GetTailscaleStatusResponse | null>(null)
-  const [loading, setLoading] = useState(true)
-
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await rpcClient.getTailscaleStatus({})
-      setStatus(res)
-    } catch (err) {
-      console.error('Failed to load Tailscale status:', err)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    load()
-  }, [load])
+  const tsQuery = useTailscaleQuery()
+  const status = tsQuery.data ?? null
+  const loading = tsQuery.isFetching
 
   return (
     <div className="space-y-5">
@@ -37,14 +22,20 @@ export function TailscalePage() {
         title="Tailscale"
         description="Read-only tailnet node and peer status from this router"
         actions={
-          <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+          <Button variant="outline" size="sm" onClick={() => tsQuery.refetch()} disabled={loading}>
             <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
             Refresh
           </Button>
         }
       />
 
-      {!status?.available ? (
+      {tsQuery.isError ? (
+        <InlineError
+          title="Failed to query Tailscale status"
+          message={errorMessage(tsQuery.error)}
+          onRetry={() => tsQuery.refetch()}
+        />
+      ) : !status?.available ? (
         <Card>
           <Empty className="py-12">
             <EmptyHeader>
@@ -172,7 +163,10 @@ export function TailscalePage() {
                           />
                         </div>
                         <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                          <span className="truncate">{p.curAddr || (p.relay ? `DERP:${p.relay}` : '--')}</span>
+                          <span className="truncate">
+                            {p.curAddr || (p.relay ? `DERP:${p.relay}` : '--')}
+                            {!p.online && p.lastSeenUnix > 0n ? ` · ${formatRelativeTime(p.lastSeenUnix)}` : ''}
+                          </span>
                           <span className="shrink-0">
                             {formatBytes(p.rxBytes)} / {formatBytes(p.txBytes)}
                           </span>

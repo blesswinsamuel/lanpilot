@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { create } from '@bufbuild/protobuf'
 import { FileText, Plus, RefreshCw, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -9,35 +9,26 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
+import { InlineError } from '@/components/InlineError'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { useRootOutletContext } from '@/components/RootLayout'
-import { rpcClient } from '@/lib/client'
+import { useDhcpLeasesQuery } from '@/hooks/use-router-queries'
+import { errorMessage } from '@/lib/helpers'
 import { formatRelativeTime } from '@/lib/format'
 import { DeviceSchema, type DhcpLeaseEntry, type Device } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function DhcpLeasesPage() {
   const { fetchAllData } = useRootOutletContext()
-  const [leases, setLeases] = useState<DhcpLeaseEntry[]>([])
-  const [loading, setLoading] = useState(true)
+  const leasesQuery = useDhcpLeasesQuery()
+  const leases = leasesQuery.data ?? []
+  const loading = leasesQuery.isFetching
   const [search, setSearch] = useState('')
   const [onlyDynamic, setOnlyDynamic] = useState(false)
   const [promoteDevice, setPromoteDevice] = useState<Device | null>(null)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await rpcClient.listDhcpLeases({})
-      setLeases(res.leases || [])
-    } catch (err) {
-      console.error('Failed to load DHCP leases:', err)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    load()
-  }, [load])
+  const load = () => {
+    leasesQuery.refetch()
+  }
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -63,6 +54,7 @@ export function DhcpLeasesPage() {
         macAddr: l.macAddr,
         hostname: l.hostname,
         vendor: l.vendor,
+        vlan: l.vlan,
         isConfigured: false,
       })
     )
@@ -101,6 +93,14 @@ export function DhcpLeasesPage() {
           className="h-8 pl-8 text-xs"
         />
       </div>
+
+      {leasesQuery.isError && (
+        <InlineError
+          title="Failed to load DHCP leases"
+          message={errorMessage(leasesQuery.error)}
+          onRetry={load}
+        />
+      )}
 
       <Card>
         <CardContent className="p-0">

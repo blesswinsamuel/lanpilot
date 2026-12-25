@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { toast } from 'sonner'
 import { Pencil, Plus, RefreshCw, Search, Server, Trash2 } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -9,34 +9,26 @@ import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { PageHeader } from '@/components/PageHeader'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
+import { InlineError } from '@/components/InlineError'
 import { EditDnsRecordModal } from '@/components/EditDnsRecordModal'
+import { useDnsRecordsQuery } from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
+import { errorMessage } from '@/lib/helpers'
 import type { ConfigDnsRecord } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function DnsRecordsPage() {
-  const [records, setRecords] = useState<ConfigDnsRecord[]>([])
-  const [loading, setLoading] = useState(true)
+  const dnsQuery = useDnsRecordsQuery()
+  const records = dnsQuery.data ?? []
+  const loading = dnsQuery.isFetching
   const [search, setSearch] = useState('')
   const [modalOpen, setModalOpen] = useState(false)
   const [selectedRecord, setSelectedRecord] = useState<ConfigDnsRecord | null>(null)
   const [deleteTarget, setDeleteTarget] = useState<ConfigDnsRecord | null>(null)
   const [deleting, setDeleting] = useState(false)
 
-  const fetchRecords = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await rpcClient.listConfigDnsRecords({})
-      setRecords(res.records || [])
-    } catch (err) {
-      console.error('Failed to load DNS records:', err)
-    } finally {
-      setLoading(false)
-    }
-  }, [])
-
-  useEffect(() => {
-    fetchRecords()
-  }, [fetchRecords])
+  const fetchRecords = () => {
+    dnsQuery.refetch()
+  }
 
   const filtered = useMemo(() => {
     if (!search.trim()) return records
@@ -57,8 +49,8 @@ export function DnsRecordsPage() {
       toast.success(`Deleted DNS record "${deleteTarget.name}"`)
       setDeleteTarget(null)
       await fetchRecords()
-    } catch (err: any) {
-      toast.error(err?.message || 'Failed to delete DNS record')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Failed to delete DNS record'))
     } finally {
       setDeleting(false)
     }
@@ -103,6 +95,14 @@ export function DnsRecordsPage() {
           className="h-8 pl-8 text-xs"
         />
       </div>
+
+      {dnsQuery.isError && (
+        <InlineError
+          title="Failed to load DNS records"
+          message={errorMessage(dnsQuery.error)}
+          onRetry={fetchRecords}
+        />
+      )}
 
       <Card>
         <CardContent className="p-0">

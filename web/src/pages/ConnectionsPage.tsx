@@ -1,4 +1,4 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { useState, useMemo } from 'react'
 import { Link } from 'react-router-dom'
 import { Network, RefreshCw, Search } from 'lucide-react'
 import { Card, CardContent } from '@/components/ui/card'
@@ -7,48 +7,27 @@ import { Input } from '@/components/ui/input'
 import { Badge } from '@/components/ui/badge'
 import { Switch } from '@/components/ui/switch'
 import { Label } from '@/components/ui/label'
-import { Alert, AlertDescription } from '@/components/ui/alert'
 import { Table, TableBody, TableCell, TableHead, TableHeader, TableRow } from '@/components/ui/table'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
 import { PageHeader } from '@/components/PageHeader'
-import { rpcClient } from '@/lib/client'
+import { InlineError } from '@/components/InlineError'
+import { useRootOutletContext } from '@/components/RootLayout'
+import { useConnectionsQuery } from '@/hooks/use-router-queries'
+import { errorMessage } from '@/lib/helpers'
 import { formatBytes } from '@/lib/format'
-import type { ConnectionEntry } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function ConnectionsPage() {
-  const [connections, setConnections] = useState<ConnectionEntry[]>([])
-  const [errorMsg, setErrorMsg] = useState<string | null>(null)
-  const [loading, setLoading] = useState(true)
+  const { devices } = useRootOutletContext()
   const [protocol, setProtocol] = useState('ALL')
   const [search, setSearch] = useState('')
   const [autoRefresh, setAutoRefresh] = useState(false)
 
-  const load = useCallback(async () => {
-    setLoading(true)
-    try {
-      const res = await rpcClient.listConnections({
-        protocol: protocol === 'ALL' ? '' : protocol,
-        limit: 250,
-      })
-      setConnections(res.connections || [])
-      setErrorMsg(res.errorMessage || null)
-    } catch (err: any) {
-      setErrorMsg(err?.message || 'Failed to query conntrack')
-    } finally {
-      setLoading(false)
-    }
-  }, [protocol])
+  const knownIPs = useMemo(() => new Set(devices.map((d) => d.ipAddr).filter(Boolean)), [devices])
 
-  useEffect(() => {
-    load()
-  }, [load])
-
-  useEffect(() => {
-    if (!autoRefresh) return
-    const id = setInterval(load, 5000)
-    return () => clearInterval(id)
-  }, [autoRefresh, load])
+  const connQuery = useConnectionsQuery('', protocol === 'ALL' ? '' : protocol, 250, autoRefresh)
+  const connections = connQuery.data ?? []
+  const loading = connQuery.isFetching
 
   const filtered = useMemo(() => {
     const q = search.trim().toLowerCase()
@@ -60,6 +39,23 @@ export function ConnectionsPage() {
         .includes(q)
     )
   }, [connections, search])
+
+  const renderSrc = (ip: string, hostname: string, port: number) => {
+    const label = hostname || ip
+    return knownIPs.has(ip) ? (
+      <>
+        <Link to={`/devices/${encodeURIComponent(ip)}`} className="hover:underline">
+          {label}
+        </Link>
+        <span className="text-muted-foreground">:{port}</span>
+      </>
+    ) : (
+      <>
+        <span>{label}</span>
+        <span className="text-muted-foreground">:{port}</span>
+      </>
+    )
+  }
 
   return (
     <div className="space-y-5">
@@ -79,7 +75,7 @@ export function ConnectionsPage() {
                 Auto 5s
               </Label>
             </div>
-            <Button variant="outline" size="sm" onClick={load} disabled={loading}>
+            <Button variant="outline" size="sm" onClick={() => connQuery.refetch()} disabled={loading}>
               <RefreshCw className={loading ? 'size-3.5 animate-spin' : 'size-3.5'} />
               Refresh
             </Button>
@@ -98,7 +94,7 @@ export function ConnectionsPage() {
           />
         </div>
         <Select value={protocol} onValueChange={setProtocol}>
-          <SelectTrigger size="sm" className="h-8 w-full sm:w-32 text-xs">
+          <SelectTrigger size="sm" aria-label="Protocol filter" className="h-8 w-full sm:w-32 text-xs">
             <SelectValue />
           </SelectTrigger>
           <SelectContent>
@@ -110,10 +106,12 @@ export function ConnectionsPage() {
         </Select>
       </div>
 
-      {errorMsg && (
-        <Alert variant="destructive">
-          <AlertDescription>{errorMsg}</AlertDescription>
-        </Alert>
+      {connQuery.isError && (
+        <InlineError
+          title="Failed to read conntrack"
+          message={errorMessage(connQuery.error)}
+          onRetry={() => connQuery.refetch()}
+        />
       )}
 
       <Card>
@@ -143,64 +141,61 @@ export function ConnectionsPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {filtered.map((c, idx) => (
-                      <TableRow key={idx}>
-                        <TableCell className="pl-4">
-                          <Badge variant="secondary" className="font-mono text-[10px]">
-                            {c.protocol}
-                          </Badge>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          <Link
-                            to={`/devices/${encodeURIComponent(c.srcIp)}`}
-                            className="hover:underline"
-                          >
-                            {c.srcHostname || c.srcIp}
-                          </Link>
-                          <span className="text-muted-foreground">:{c.srcPort}</span>
-                        </TableCell>
-                        <TableCell className="font-mono text-xs">
-                          {c.dstHostname ? `${c.dstHostname} (${c.dstIp})` : c.dstIp}
-                          <span className="text-muted-foreground">:{c.dstPort}</span>
-                        </TableCell>
-                        <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
-                        <TableCell className="text-right font-mono text-xs">
-                          {formatBytes(c.bytesSent)}
-                        </TableCell>
-                        <TableCell className="pr-4 text-right font-mono text-xs">
-                          {formatBytes(c.bytesRecv)}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {filtered.map((c) => {
+                      const key = `${c.protocol}-${c.srcIp}:${c.srcPort}-${c.dstIp}:${c.dstPort}`
+                      return (
+                        <TableRow key={key}>
+                          <TableCell className="pl-4">
+                            <Badge variant="secondary" className="font-mono text-[10px]">
+                              {c.protocol}
+                            </Badge>
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {renderSrc(c.srcIp, c.srcHostname, c.srcPort)}
+                          </TableCell>
+                          <TableCell className="font-mono text-xs">
+                            {c.dstHostname ? `${c.dstHostname} (${c.dstIp})` : c.dstIp}
+                            <span className="text-muted-foreground">:{c.dstPort}</span>
+                          </TableCell>
+                          <TableCell className="text-xs text-muted-foreground">{c.state || '--'}</TableCell>
+                          <TableCell className="text-right font-mono text-xs">
+                            {formatBytes(c.bytesSent)}
+                          </TableCell>
+                          <TableCell className="pr-4 text-right font-mono text-xs">
+                            {formatBytes(c.bytesRecv)}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
                   </TableBody>
                 </Table>
               </div>
 
               <div className="divide-y md:hidden">
-                {filtered.map((c, idx) => (
-                  <div key={idx} className="space-y-1 px-3.5 py-2.5 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <Link
-                        to={`/devices/${encodeURIComponent(c.srcIp)}`}
-                        className="truncate font-mono font-medium hover:underline"
-                      >
-                        {c.srcHostname || c.srcIp}:{c.srcPort}
-                      </Link>
-                      <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
-                        {c.protocol}
-                      </Badge>
+                {filtered.map((c) => {
+                  const key = `${c.protocol}-${c.srcIp}:${c.srcPort}-${c.dstIp}:${c.dstPort}`
+                  return (
+                    <div key={key} className="space-y-1 px-3.5 py-2.5 text-xs">
+                      <div className="flex items-center justify-between gap-2">
+                        <span className="truncate font-mono font-medium">
+                          {renderSrc(c.srcIp, c.srcHostname, c.srcPort)}
+                        </span>
+                        <Badge variant="secondary" className="shrink-0 font-mono text-[10px]">
+                          {c.protocol}
+                        </Badge>
+                      </div>
+                      <div className="truncate font-mono text-[11px] text-muted-foreground">
+                        → {c.dstHostname || c.dstIp}:{c.dstPort}
+                      </div>
+                      <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
+                        <span>{c.state || '--'}</span>
+                        <span>
+                          ↑ {formatBytes(c.bytesSent)} · ↓ {formatBytes(c.bytesRecv)}
+                        </span>
+                      </div>
                     </div>
-                    <div className="truncate font-mono text-[11px] text-muted-foreground">
-                      → {c.dstHostname || c.dstIp}:{c.dstPort}
-                    </div>
-                    <div className="flex items-center justify-between font-mono text-[10px] text-muted-foreground">
-                      <span>{c.state || '--'}</span>
-                      <span>
-                        ↑ {formatBytes(c.bytesSent)} · ↓ {formatBytes(c.bytesRecv)}
-                      </span>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </>
           )}

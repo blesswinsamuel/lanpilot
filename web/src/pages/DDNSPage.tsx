@@ -9,7 +9,9 @@ import { PageHeader } from '@/components/PageHeader'
 import { StatusBadge } from '@/components/StatusBadge'
 import { formatDateTime, formatRelativeTime } from '@/lib/format'
 import { rpcClient } from '@/lib/client'
+import { copyToClipboard, errorMessage } from '@/lib/helpers'
 import { useRootOutletContext } from '@/components/RootLayout'
+import type { DDNSHistoryRecord } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 export function DDNSPage() {
   const { ddns, fetchAllData } = useRootOutletContext()
@@ -17,8 +19,7 @@ export function DDNSPage() {
 
   const handleCopy = (label: string, text: string) => {
     if (!text) return
-    navigator.clipboard.writeText(text)
-    toast.success(`Copied ${label}`)
+    void copyToClipboard(text, label)
   }
 
   const handleForceSync = async () => {
@@ -31,8 +32,8 @@ export function DDNSPage() {
         toast.error(res.message || 'Failed to sync DDNS')
       }
       await fetchAllData()
-    } catch (err: any) {
-      toast.error(err?.message || 'Sync request failed')
+    } catch (err) {
+      toast.error(errorMessage(err, 'Sync request failed'))
     } finally {
       setIsSyncing(false)
     }
@@ -47,7 +48,7 @@ export function DDNSPage() {
   const lastSyncUnix = Number(ddns?.lastSyncUnix || 0)
   const lastMessage = ddns?.lastSyncMessage || ''
   const intervalSec = Number(ddns?.checkIntervalSeconds || 300)
-  const history: any[] = ddns?.history || []
+  const history: DDNSHistoryRecord[] = ddns?.history || []
 
   const statusTone =
     status === 'success'
@@ -128,7 +129,7 @@ export function DDNSPage() {
               {lastSyncUnix > 0 ? formatRelativeTime(lastSyncUnix) : '--'}
             </div>
             <div className="text-[11px] text-muted-foreground">
-              Every {Math.round(intervalSec / 60)}m
+              {isEnabled ? `Every ${Math.round(intervalSec / 60)}m` : 'Paused'}
             </div>
           </CardContent>
         </Card>
@@ -195,8 +196,8 @@ export function DDNSPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {history.map((record: any) => (
-                      <TableRow key={record.id}>
+                    {history.map((record) => (
+                      <TableRow key={String(record.id)}>
                         <TableCell className="pl-4 whitespace-nowrap font-mono text-xs">
                           {formatDateTime(Number(record.timestampUnix || 0))}
                         </TableCell>
@@ -224,8 +225,8 @@ export function DDNSPage() {
               </div>
 
               <div className="divide-y md:hidden">
-                {history.map((record: any) => (
-                  <div key={record.id} className="space-y-1 px-3.5 py-3 text-xs">
+                {history.map((record) => (
+                  <div key={String(record.id)} className="space-y-1 px-3.5 py-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-mono text-[11px] text-muted-foreground">
                         {formatDateTime(Number(record.timestampUnix || 0))}

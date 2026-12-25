@@ -1,5 +1,6 @@
-import { useEffect, useState, useMemo, useCallback } from 'react'
+import { useState, useMemo } from 'react'
 import { Link } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import {
   Activity,
   AlertCircle,
@@ -29,9 +30,12 @@ import { StatusBadge, StatusDot } from '@/components/StatusBadge'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
+import { InlineError } from '@/components/InlineError'
 import { rpcClient } from '@/lib/client'
+import { errorMessage, isDeviceOnline, wanStatusMeta } from '@/lib/helpers'
 import { getPeriodRange } from '@/lib/period'
 import { getDeviceCategory } from '@/lib/device-icons'
+import { POLL_INTERVAL_MS, queryKeys } from '@/hooks/use-router-queries'
 import {
   formatBytes,
   formatRate,
@@ -59,11 +63,11 @@ export function OverviewPage() {
   const { overview, devices, systemHealth, period, fetchAllData } = useRootOutletContext()
   const [scope, setScope] = useState<'wan' | 'lan'>('wan')
   const [unit, setUnit] = useState<'bytes' | 'packets'>('bytes')
-  const [chartData, setChartData] = useState<ChartPoint[]>([])
   const [editingDevice, setEditingDevice] = useState<Device | null>(null)
 
-  const fetchSeries = useCallback(async () => {
-    try {
+  const seriesQuery = useQuery({
+    queryKey: queryKeys.timeSeries(period, `${scope}:${unit}`),
+    queryFn: async ({ signal }) => {
       const { fromUnix, toUnix, stepSeconds } = getPeriodRange(period)
       const metric =
         scope === 'wan'
@@ -73,15 +77,18 @@ export function OverviewPage() {
           : unit === 'bytes'
           ? 'lan_traffic_bytes_rate'
           : 'lan_traffic_packets_rate'
-      const res = await rpcClient.queryTimeSeries({
-        queries: [
-          { metricName: metric, matchLabels: { direction: 'ingress' } },
-          { metricName: metric, matchLabels: { direction: 'egress' } },
-        ],
-        fromUnix: BigInt(fromUnix),
-        toUnix: BigInt(toUnix),
-        stepSeconds,
-      })
+      const res = await rpcClient.queryTimeSeries(
+        {
+          queries: [
+            { metricName: metric, matchLabels: { direction: 'ingress' } },
+            { metricName: metric, matchLabels: { direction: 'egress' } },
+          ],
+          fromUnix: BigInt(fromUnix),
+          toUnix: BigInt(toUnix),
+          stepSeconds,
+        },
+        { signal }
+      )
       const map = new Map<number, ChartPoint>()
       for (const s of res.series || []) {
         const isDl = s.labels?.direction === 'ingress'
@@ -97,20 +104,14 @@ export function OverviewPage() {
           map.set(ts, existing)
         }
       }
-      setChartData(Array.from(map.entries()).sort(([a], [b]) => a - b).map(([, v]) => v))
-    } catch (err) {
-      console.error('Failed to fetch overview series:', err)
-    }
-  }, [period, scope, unit])
-
-  useEffect(() => {
-    fetchSeries()
-    const id = setInterval(fetchSeries, 15000)
-    return () => clearInterval(id)
-  }, [fetchSeries])
+      return Array.from(map.entries()).sort(([a], [b]) => a - b).map(([, v]) => v)
+    },
+    refetchInterval: POLL_INTERVAL_MS,
+  })
+  const chartData = seriesQuery.data ?? []
 
   const onlineDevices = useMemo(
-    () => devices.filter((d) => d.status === 'active' || d.status === 'static'),
+    () => devices.filter((d) => isDeviceOnline(d)),
     [devices]
   )
   const unknownDevices = useMemo(
@@ -154,12 +155,7 @@ export function OverviewPage() {
   const traffic = scope === 'wan' ? overview?.wan : overview?.lan
   const formatVal = (v: number) => (unit === 'bytes' ? formatRate(v) : formatPacketsRate(v))
 
-  const wanTone =
-    overview?.internetStatus === 'down'
-      ? 'err'
-      : overview?.internetStatus === 'degraded'
-      ? 'warn'
-      : 'ok'
+  const wanTone = wanStatusMeta(overview?.internetStatus).tone
 
   const interfaces = systemHealth?.interfaces || []
 
@@ -169,10 +165,18 @@ export function OverviewPage() {
         title="Overview"
         description={
           <span className="font-mono text-xs">
-            {overview?.interfaceName || 'lan'} · {overview?.lanSubnetCidr || '10.100.0.0/16'} · Window {period}
+            {[overview?.interfaceName, overview?.lanSubnetCidr].filter(Boolean).join(' · ') || 'Router'} · Window {period}
           </span>
         }
       />
+
+      {seriesQuery.isError && (
+        <InlineError
+          title="Traffic chart unavailable"
+          message={errorMessage(seriesQuery.error)}
+          onRetry={() => seriesQuery.refetch()}
+        />
+      )}
 
       {/* Primary KPI Strip */}
       <div className="grid grid-cols-2 gap-3 lg:grid-cols-4">

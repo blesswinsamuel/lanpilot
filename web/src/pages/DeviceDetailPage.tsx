@@ -1,5 +1,6 @@
 import { useEffect, useState, useMemo, useCallback } from 'react'
 import { useParams, Link } from 'react-router-dom'
+import { useQuery } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   ArrowLeft,
@@ -30,11 +31,15 @@ import {
 } from '@/components/ui/breadcrumb'
 import { ChartContainer, ChartTooltip, ChartTooltipContent, type ChartConfig } from '@/components/ui/chart'
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from '@/components/ui/empty'
+import { Skeleton } from '@/components/ui/skeleton'
 import { StatusBadge } from '@/components/StatusBadge'
+import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
+import { queryKeys } from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
+import { copyToClipboard, errorMessage, isDeviceOnline } from '@/lib/helpers'
 import { getPeriodRange } from '@/lib/period'
 import { getDeviceCategory } from '@/lib/device-icons'
 import {
@@ -54,11 +59,10 @@ const chartConfig = {
 
 export function DeviceDetailPage() {
   const { ip } = useParams<{ ip: string }>()
-  const { devices, period, fetchAllData } = useRootOutletContext()
+  const { devices, period, isLoading, fetchAllData } = useRootOutletContext()
   const device = useMemo(() => devices.find((d) => d.ipAddr === ip) || null, [devices, ip])
 
   const [scope, setScope] = useState<'wan' | 'lan' | 'total'>('wan')
-  const [history, setHistory] = useState<{ time: string; download: number; upload: number }[]>([])
   const [connections, setConnections] = useState<ConnectionEntry[]>([])
   const [connError, setConnError] = useState<string | null>(null)
   const [connLoading, setConnLoading] = useState(false)
@@ -67,15 +71,25 @@ export function DeviceDetailPage() {
   const [pingLoading, setPingLoading] = useState(false)
   const [wolLoading, setWolLoading] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
+  const [overrideToDelete, setOverrideToDelete] = useState<bigint | null>(null)
+  const [deletingOverride, setDeletingOverride] = useState(false)
+
+  // Reset transient device-scoped state when navigating between /devices/:ip routes.
+  useEffect(() => {
+    setPingResult(null)
+    setConnections([])
+    setConnError(null)
+  }, [ip])
 
   const copyValue = (label: string, val: string) => {
-    navigator.clipboard.writeText(val)
-    toast.success(`Copied ${label}`)
+    void copyToClipboard(val, label)
   }
 
-  const fetchHistory = useCallback(async () => {
-    if (!ip) return
-    try {
+  const historyQuery = useQuery({
+    queryKey: queryKeys.timeSeries(period, `dev:${scope}`, ip),
+    enabled: Boolean(ip),
+    queryFn: async ({ signal }) => {
+      if (!ip) return []
       const { fromUnix, toUnix, stepSeconds } = getPeriodRange(period)
       const metric =
         scope === 'wan'
@@ -83,15 +97,18 @@ export function DeviceDetailPage() {
           : scope === 'lan'
           ? 'device_lan_bytes_rate'
           : 'device_traffic_bytes_rate'
-      const res = await rpcClient.queryTimeSeries({
-        queries: [
-          { metricName: metric, matchLabels: { ip, direction: 'ingress' } },
-          { metricName: metric, matchLabels: { ip, direction: 'egress' } },
-        ],
-        fromUnix: BigInt(fromUnix),
-        toUnix: BigInt(toUnix),
-        stepSeconds,
-      })
+      const res = await rpcClient.queryTimeSeries(
+        {
+          queries: [
+            { metricName: metric, matchLabels: { ip, direction: 'ingress' } },
+            { metricName: metric, matchLabels: { ip, direction: 'egress' } },
+          ],
+          fromUnix: BigInt(fromUnix),
+          toUnix: BigInt(toUnix),
+          stepSeconds,
+        },
+        { signal }
+      )
       const map = new Map<number, { time: string; download: number; upload: number }>()
       for (const s of res.series || []) {
         const isDl = s.labels?.direction === 'ingress'
@@ -107,29 +124,24 @@ export function DeviceDetailPage() {
           map.set(ts, row)
         }
       }
-      setHistory(Array.from(map.entries()).sort(([a], [b]) => a - b).map(([, v]) => v))
-    } catch (err) {
-      console.error('Failed to fetch device series:', err)
-    }
-  }, [ip, period, scope])
+      return Array.from(map.entries()).sort(([a], [b]) => a - b).map(([, v]) => v)
+    },
+  })
+  const history = historyQuery.data ?? []
 
   const fetchConnections = useCallback(async () => {
     if (!ip) return
     setConnLoading(true)
+    setConnError(null)
     try {
       const res = await rpcClient.listConnections({ ipFilter: ip, limit: 150 })
       setConnections(res.connections || [])
-      setConnError(res.errorMessage || null)
-    } catch (err: any) {
-      setConnError(err?.message || 'Failed to read conntrack')
+    } catch (err) {
+      setConnError(errorMessage(err, 'Failed to read conntrack'))
     } finally {
       setConnLoading(false)
     }
   }, [ip])
-
-  useEffect(() => {
-    fetchHistory()
-  }, [fetchHistory])
 
   const handlePing = async () => {
     if (!ip) return
@@ -170,6 +182,16 @@ export function DeviceDetailPage() {
     }
   }
 
+  if (!device && isLoading) {
+    return (
+      <div className="space-y-4">
+        <Skeleton className="h-6 w-48" />
+        <Skeleton className="h-28 w-full" />
+        <Skeleton className="h-72 w-full" />
+      </div>
+    )
+  }
+
   if (!device) {
     return (
       <div className="space-y-4">
@@ -193,7 +215,7 @@ export function DeviceDetailPage() {
   }
 
   const { icon: Icon, label: categoryLabel } = getDeviceCategory(device.hostname, device.vendor)
-  const isOnline = device.status === 'active' || device.status === 'static'
+  const isOnline = isDeviceOnline(device)
   const scoped = scope === 'wan' ? device.wan : scope === 'lan' ? device.lan : device.total
 
   const totalProtoBytes = (device.protocols || []).reduce(
@@ -671,11 +693,8 @@ export function DeviceDetailPage() {
                           variant="ghost"
                           size="icon-xs"
                           className="hover:text-destructive"
-                          onClick={async () => {
-                            await rpcClient.deleteOverride({ id: ov.id })
-                            toast.success('Override removed')
-                            fetchAllData()
-                          }}
+                          onClick={() => setOverrideToDelete(ov.id)}
+                          aria-label="Remove override"
                           title="Remove override"
                         >
                           <Trash2 className="size-3.5" />
@@ -717,6 +736,30 @@ export function DeviceDetailPage() {
       </Tabs>
 
       <EditDeviceModal isOpen={editOpen} onClose={() => setEditOpen(false)} device={device} onSaved={fetchAllData} />
+
+      <ConfirmDialog
+        open={overrideToDelete !== null}
+        onOpenChange={(o) => !o && !deletingOverride && setOverrideToDelete(null)}
+        title="Remove override?"
+        description="Remove this runtime tag override and re-apply nftables sets?"
+        confirmLabel="Remove"
+        destructive
+        loading={deletingOverride}
+        onConfirm={async () => {
+          if (overrideToDelete === null) return
+          setDeletingOverride(true)
+          try {
+            await rpcClient.deleteOverride({ id: overrideToDelete })
+            toast.success('Override removed')
+            setOverrideToDelete(null)
+            await fetchAllData()
+          } catch (err) {
+            toast.error(errorMessage(err, 'Failed to remove override'))
+          } finally {
+            setDeletingOverride(false)
+          }
+        }}
+      />
     </div>
   )
 }
