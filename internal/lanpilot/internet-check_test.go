@@ -107,12 +107,40 @@ func TestInternetChecker_StateTransitionsAndOutagePersistence(t *testing.T) {
 	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
 	defer cancel()
 
-	// Run single check
+	// First failing check should not trigger a transition or outage record
 	checker.CheckOnce(ctx)
 
 	health := checker.GetOverallHealth()
+	if !health.IsUp || health.Status != "operational" {
+		t.Errorf("expected single failing check to stay operational, got %+v", health)
+	}
+	store.mu.Lock()
+	if len(store.outages) != 0 {
+		t.Fatalf("expected 0 outages after single failure, got %d", len(store.outages))
+	}
+	store.mu.Unlock()
+
+	// Verify sample sink received operational internet_status metric on unconfirmed failure
+	var foundStatus bool
+	for _, s := range receivedSamples {
+		if s.Metric == "internet_status" {
+			foundStatus = true
+			if s.Value != 1.0 {
+				t.Errorf("expected internet_status 1.0 after single failure, got %v", s.Value)
+			}
+		}
+	}
+	if !foundStatus {
+		t.Errorf("expected internet_status sample to be emitted to sink")
+	}
+
+	// Second consecutive failing check confirms the outage
+	receivedSamples = nil
+	checker.CheckOnce(ctx)
+
+	health = checker.GetOverallHealth()
 	if health.IsUp {
-		t.Errorf("expected unreachable target to result in down health, got %+v", health)
+		t.Errorf("expected consecutive unreachable checks to result in down health, got %+v", health)
 	}
 	if health.Status != "down" {
 		t.Errorf("expected down status, got %s", health.Status)
@@ -128,8 +156,87 @@ func TestInternetChecker_StateTransitionsAndOutagePersistence(t *testing.T) {
 	}
 	store.mu.Unlock()
 
-	// Verify sample sink received metrics
-	if len(receivedSamples) == 0 {
-		t.Errorf("expected metric samples to be emitted to sink")
+	// Verify sample sink received down status metric
+	foundStatus = false
+	for _, s := range receivedSamples {
+		if s.Metric == "internet_status" {
+			foundStatus = true
+			if s.Value != 0.0 {
+				t.Errorf("expected internet_status 0.0 after confirmed outage, got %v", s.Value)
+			}
+		}
 	}
+	if !foundStatus {
+		t.Errorf("expected internet_status sample to be emitted to sink")
+	}
+}
+
+func TestInternetChecker_ConfirmStatus(t *testing.T) {
+	t0 := time.Unix(1000, 0)
+	step := func(c *InternetChecker, raw, reason string, at time.Time) (string, time.Time, bool) {
+		c.statusMu.Lock()
+		defer c.statusMu.Unlock()
+		st, _, start, changed := c.confirmStatus(raw, reason, at)
+		c.currentStatus = st
+		return st, start, changed
+	}
+
+	t.Run("ignores single degraded blip", func(t *testing.T) {
+		c := NewInternetChecker(15*time.Second, nil, nil)
+
+		if st, _, changed := step(c, "degraded", "1/5 failing", t0); changed || st != "operational" {
+			t.Fatalf("check 1: got (%s, %v), want (operational, false)", st, changed)
+		}
+		if st, _, changed := step(c, "operational", "", t0.Add(15*time.Second)); changed || st != "operational" {
+			t.Fatalf("check 2: got (%s, %v), want (operational, false)", st, changed)
+		}
+	})
+
+	t.Run("confirms degraded after two consecutive failures and recovers immediately", func(t *testing.T) {
+		c := NewInternetChecker(15*time.Second, nil, nil)
+
+		step(c, "degraded", "1/5 failing", t0)
+		st, start, changed := step(c, "degraded", "1/5 failing", t0.Add(15*time.Second))
+		if !changed || st != "degraded" || !start.Equal(t0) {
+			t.Fatalf("check 2: got (%s, %v, %v), want (degraded, %v, true)", st, start, changed, t0)
+		}
+
+		t2 := t0.Add(30 * time.Second)
+		st, start, changed = step(c, "operational", "", t2)
+		if !changed || st != "operational" || !start.Equal(t2) {
+			t.Fatalf("recovery: got (%s, %v, %v), want (operational, %v, true)", st, start, changed, t2)
+		}
+	})
+
+	t.Run("escalates degraded then down on second consecutive non-operational check", func(t *testing.T) {
+		c := NewInternetChecker(15*time.Second, nil, nil)
+
+		step(c, "degraded", "1/5 failing", t0)
+		st, start, changed := step(c, "down", "0/5 reachable", t0.Add(15*time.Second))
+		if !changed || st != "down" || !start.Equal(t0) {
+			t.Fatalf("check 2: got (%s, %v, %v), want (down, %v, true)", st, start, changed, t0)
+		}
+	})
+
+	t.Run("ignores single down blip while already degraded", func(t *testing.T) {
+		c := NewInternetChecker(15*time.Second, nil, nil)
+		step(c, "degraded", "1/5 failing", t0)
+		step(c, "degraded", "1/5 failing", t0.Add(15*time.Second))
+
+		t2 := t0.Add(30 * time.Second)
+		if st, _, changed := step(c, "down", "0/5 reachable", t2); changed || st != "degraded" {
+			t.Fatalf("single down blip: got (%s, %v), want (degraded, false)", st, changed)
+		}
+		if st, _, changed := step(c, "degraded", "1/5 failing", t0.Add(45*time.Second)); changed || st != "degraded" {
+			t.Fatalf("back to degraded: got (%s, %v), want (degraded, false)", st, changed)
+		}
+
+		// Two consecutive down checks do transition to down starting at first down check
+		t4 := t0.Add(60 * time.Second)
+		step(c, "down", "0/5 reachable", t4)
+		st, start, changed := step(c, "down", "0/5 reachable", t0.Add(75*time.Second))
+		if !changed || st != "down" || !start.Equal(t4) {
+			t.Fatalf("confirmed down: got (%s, %v, %v), want (down, %v, true)", st, start, changed, t4)
+		}
+	})
 }

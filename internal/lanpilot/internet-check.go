@@ -30,6 +30,8 @@ type OverallHealth struct {
 	LastChecked     time.Time
 }
 
+const failureConfirmThreshold = 2
+
 type InternetChecker struct {
 	interval    time.Duration
 	timeout     time.Duration
@@ -41,6 +43,9 @@ type InternetChecker struct {
 	overall         OverallHealth
 	currentOutageID int64
 	currentStatus   string
+	pendingStatus   string
+	pendingCount    int
+	pendingStart    time.Time
 }
 
 var DefaultTargets = []TargetConfig{
@@ -233,19 +238,14 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 		avgJitter = jitterSum / float64(jitterCount)
 	}
 
-	status := "operational"
-	statusGaugeVal := 1.0
-	isUp := true
+	rawStatus := "operational"
 	var reason string
 
 	if upCount == 0 || avgLoss >= 0.95 {
-		status = "down"
-		statusGaugeVal = 0.0
-		isUp = false
+		rawStatus = "down"
 		reason = fmt.Sprintf("Total network outage: 0/%d targets reachable", totalTargets)
 	} else if avgLoss >= 0.05 || upCount < totalTargets || avgLatency > 0.35 {
-		status = "degraded"
-		statusGaugeVal = 0.5
+		rawStatus = "degraded"
 		if upCount < totalTargets {
 			reason = fmt.Sprintf("%d/%d targets failing (packet loss %.1f%%)", totalTargets-upCount, totalTargets, avgLoss*100)
 		} else if avgLoss >= 0.05 {
@@ -255,18 +255,13 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 		}
 	}
 
-	samples = append(samples, MetricSample{
-		Metric:    "internet_status",
-		Labels:    map[string]string{},
-		Timestamp: now,
-		Value:     statusGaugeVal,
-	})
-
 	c.statusMu.Lock()
 	prevStatus := c.currentStatus
-	c.currentStatus = status
+	confirmedStatus, confirmedReason, transitionTime, changed := c.confirmStatus(rawStatus, reason, now)
+	c.currentStatus = confirmedStatus
+	isUp := confirmedStatus != "down"
 	c.overall = OverallHealth{
-		Status:          status,
+		Status:          confirmedStatus,
 		IsUp:            isUp,
 		LatencySeconds:  avgLatency,
 		PacketLossRatio: avgLoss,
@@ -278,14 +273,14 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 	activeOutageID := c.currentOutageID
 	sink := c.sampleSink
 
-	if status != prevStatus {
-		log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, status, reason)
+	if changed {
+		log.Printf("Internet health transition: %s -> %s (%s)", prevStatus, confirmedStatus, confirmedReason)
 		if activeOutageID > 0 && store != nil {
-			_ = store.RecordOutageEnd(activeOutageID, now)
+			_ = store.RecordOutageEnd(activeOutageID, transitionTime)
 			c.currentOutageID = 0
 		}
-		if status != "operational" && store != nil {
-			newID, err := store.RecordOutageStart(status, reason, now)
+		if confirmedStatus != "operational" && store != nil {
+			newID, err := store.RecordOutageStart(confirmedStatus, confirmedReason, transitionTime)
 			if err == nil {
 				c.currentOutageID = newID
 			}
@@ -293,10 +288,67 @@ func (c *InternetChecker) CheckOnce(ctx context.Context) {
 	}
 	c.statusMu.Unlock()
 
+	statusGaugeVal := 1.0
+	if confirmedStatus == "down" {
+		statusGaugeVal = 0.0
+	} else if confirmedStatus == "degraded" {
+		statusGaugeVal = 0.5
+	}
+	samples = append(samples, MetricSample{
+		Metric:    "internet_status",
+		Labels:    map[string]string{},
+		Timestamp: now,
+		Value:     statusGaugeVal,
+	})
+
 	// Direct sample insertion to TSDB sink
 	if sink != nil && len(samples) > 0 {
 		sink(samples)
 	}
+}
+
+// confirmStatus requires failureConfirmThreshold consecutive non-operational
+// checks before transitioning into or between degraded/down states, while
+// allowing immediate recovery to operational. Caller must hold statusMu.
+func (c *InternetChecker) confirmStatus(rawStatus, reason string, now time.Time) (string, string, time.Time, bool) {
+	if rawStatus == c.currentStatus {
+		c.pendingStatus = ""
+		c.pendingCount = 0
+		c.pendingStart = time.Time{}
+		return c.currentStatus, "", time.Time{}, false
+	}
+
+	if rawStatus == "operational" {
+		c.pendingStatus = ""
+		c.pendingCount = 0
+		c.pendingStart = time.Time{}
+		return "operational", reason, now, true
+	}
+
+	if c.currentStatus == "operational" || rawStatus == c.pendingStatus {
+		if c.pendingCount == 0 {
+			c.pendingStart = now
+		}
+		c.pendingCount++
+	} else {
+		c.pendingStatus = rawStatus
+		c.pendingCount = 1
+		c.pendingStart = now
+	}
+	c.pendingStatus = rawStatus
+
+	if c.pendingCount < failureConfirmThreshold {
+		return c.currentStatus, "", time.Time{}, false
+	}
+
+	startTime := c.pendingStart
+	if startTime.IsZero() {
+		startTime = now
+	}
+	c.pendingStatus = ""
+	c.pendingCount = 0
+	c.pendingStart = time.Time{}
+	return rawStatus, reason, startTime, true
 }
 
 func (c *InternetChecker) Start(ctx context.Context) {
