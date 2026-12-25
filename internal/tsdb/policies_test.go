@@ -108,3 +108,82 @@ func TestOverridesSchedulesAndAudit(t *testing.T) {
 		t.Fatalf("unexpected audit entries: %+v (err=%v)", entries, err)
 	}
 }
+
+func TestPoliciesValidation(t *testing.T) {
+	db, err := Open(":memory:")
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	if _, err := db.CreateOverride(DeviceOverride{
+		MAC:    "aa:bb:cc:dd:ee:01; flush ruleset",
+		Tag:    "paused",
+		Action: "add",
+	}); err == nil {
+		t.Error("expected error for invalid override MAC")
+	}
+	if _, err := db.CreateOverride(DeviceOverride{
+		IP:     "999.999.999.999",
+		Tag:    "paused",
+		Action: "add",
+	}); err == nil {
+		t.Error("expected error for invalid override IP")
+	}
+	if _, err := db.CreateOverride(DeviceOverride{
+		MAC:    "aa:bb:cc:dd:ee:01",
+		Tag:    "paused\nfoo",
+		Action: "add",
+	}); err == nil {
+		t.Error("expected error for invalid override tag")
+	}
+
+	if _, err := db.UpsertSchedule(TagSchedule{
+		ID:          999,
+		Name:        "Missing",
+		TargetType:  "tag",
+		TargetValue: "kids",
+		Tag:         "paused",
+		Action:      "add",
+		StartTime:   "9:5",
+		EndTime:     "21:0",
+		Enabled:     true,
+	}); err == nil {
+		t.Error("expected error updating non-existent schedule ID")
+	}
+
+	if _, err := db.UpsertSchedule(TagSchedule{
+		Name:        "BadDay",
+		TargetType:  "tag",
+		TargetValue: "kids",
+		Tag:         "paused",
+		Action:      "add",
+		DaysOfWeek:  []int{9},
+		StartTime:   "21:00",
+		EndTime:     "07:00",
+		Enabled:     true,
+	}); err == nil {
+		t.Error("expected error for out-of-range day of week")
+	}
+
+	norm, err := db.UpsertSchedule(TagSchedule{
+		Name:        "Normalize",
+		TargetType:  "tag",
+		TargetValue: "kids",
+		Tag:         "paused",
+		Action:      "add",
+		DaysOfWeek:  []int{3, 1, 3},
+		StartTime:   "9:5",
+		EndTime:     "17:3",
+		Enabled:     true,
+	})
+	if err != nil {
+		t.Fatalf("UpsertSchedule normalize failed: %v", err)
+	}
+	if norm.StartTime != "09:05" || norm.EndTime != "17:03" {
+		t.Errorf("expected normalized times 09:05-17:03, got %s-%s", norm.StartTime, norm.EndTime)
+	}
+	if len(norm.DaysOfWeek) != 2 || norm.DaysOfWeek[0] != 1 || norm.DaysOfWeek[1] != 3 {
+		t.Errorf("expected sorted deduped days [1 3], got %v", norm.DaysOfWeek)
+	}
+}

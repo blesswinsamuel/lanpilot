@@ -1,6 +1,7 @@
 package networkmgr
 
 import (
+	"fmt"
 	"os"
 	"path/filepath"
 	"strings"
@@ -183,5 +184,125 @@ dns_records: []
 	}
 	if err := mgr.UpsertDnsRecord(DnsRecord{Name: "bad", IP: "not-an-ip"}); err == nil {
 		t.Errorf("expected error for invalid IP")
+	}
+}
+
+func TestNetworkMgr_InjectionAndFailureRollback(t *testing.T) {
+	tmpDir := t.TempDir()
+	devicesPath := filepath.Join(tmpDir, "devices.yaml")
+	nftSetsPath := filepath.Join(tmpDir, "nftables-sets.nft")
+
+	seedYAML := `version: 1
+nftables_sets:
+  - name: paused_devices
+    type: mac
+    tags: [paused]
+devices: []
+dns_records: []
+`
+	if err := os.WriteFile(devicesPath, []byte(seedYAML), 0644); err != nil {
+		t.Fatalf("write seed: %v", err)
+	}
+
+	// Reject invalid nftables table
+	if _, err := NewManager(Options{
+		DevicesPath:         devicesPath,
+		NftablesSetsPath:    nftSetsPath,
+		NftablesTable:       "ip filter; flush ruleset",
+		DisableSystemReload: true,
+	}); err == nil {
+		t.Fatal("expected error for injected nftables table")
+	}
+
+	mgr, err := NewManager(Options{
+		DevicesPath:         devicesPath,
+		NftablesSetsPath:    nftSetsPath,
+		NftablesTable:       "ip filter",
+		DisableSystemReload: true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	// Reject dnsmasq directive injection in hostname, name, vlan, alias
+	if err := mgr.UpsertDevice(Device{
+		ID:        "bad-host",
+		MAC:       "aa:bb:cc:dd:ee:10",
+		IP:        "10.100.1.10",
+		Hostnames: []string{"evil\ndhcp-script=/bin/sh"},
+	}); err == nil {
+		t.Error("expected error for newline in hostname")
+	}
+	if err := mgr.UpsertDevice(Device{
+		ID:   "bad-name",
+		Name: "ok,evil",
+		MAC:  "aa:bb:cc:dd:ee:10",
+		IP:   "10.100.1.10",
+	}); err == nil {
+		t.Error("expected error for comma in device name")
+	}
+	if err := mgr.UpsertDevice(Device{
+		ID:   "bad-vlan",
+		Vlan: "trusted\nfoo",
+		MAC:  "aa:bb:cc:dd:ee:10",
+		IP:   "10.100.1.10",
+	}); err == nil {
+		t.Error("expected error for invalid vlan")
+	}
+	if err := mgr.UpsertDnsRecord(DnsRecord{
+		Name:    "good",
+		IP:      "10.100.1.50",
+		Aliases: []string{"a.lan\naddress=/evil/1.2.3.4"},
+	}); err == nil {
+		t.Error("expected error for newline in dns alias")
+	}
+
+	// Failed dnsmasq validation must not mutate m.cfg or devices.yaml
+	mgr.validateDnsmasqFn = func(_, _, _ []byte) error { return fmt.Errorf("syntax error") }
+	if err := mgr.UpsertDevice(Device{
+		ID:        "dev1",
+		MAC:       "aa:bb:cc:dd:ee:11",
+		IP:        "10.100.1.11",
+		Hostnames: []string{"dev1"},
+	}); err == nil {
+		t.Fatal("expected dnsmasq validation failure")
+	}
+	if len(mgr.GetDevices()) != 0 {
+		t.Fatalf("expected in-memory devices unchanged after failed validation, got %+v", mgr.GetDevices())
+	}
+	rawCfg, _ := os.ReadFile(devicesPath)
+	if strings.Contains(string(rawCfg), "dev1") {
+		t.Fatalf("expected devices.yaml unchanged after failed validation, got:\n%s", string(rawCfg))
+	}
+
+	// Failed nftables apply must not overwrite nftables-sets.nft
+	mgr.validateDnsmasqFn = func(_, _, _ []byte) error { return nil }
+	initialNFT, _ := os.ReadFile(nftSetsPath)
+	mgr.applyNftablesFn = func(_ string, _, _ []byte) error { return fmt.Errorf("nft failed") }
+	if err := mgr.UpsertDevice(Device{
+		ID:        "dev2",
+		MAC:       "aa:bb:cc:dd:ee:12",
+		IP:        "10.100.1.12",
+		Hostnames: []string{"dev2"},
+		Tags:      []string{"paused"},
+	}); err == nil {
+		t.Fatal("expected nftables apply failure")
+	}
+	afterFailNFT, _ := os.ReadFile(nftSetsPath)
+	if string(afterFailNFT) != string(initialNFT) {
+		t.Fatalf("expected nftables-sets.nft untouched on apply failure")
+	}
+	if st := mgr.GetReloadStatus(); st.NftablesOK {
+		t.Fatalf("expected NftablesOK=false after apply failure")
+	}
+
+	// Once nft succeeds, ApplyRuntimeChanges retries even though no config changed
+	mgr.applyNftablesFn = func(_ string, _, _ []byte) error { return nil }
+	if err := mgr.ApplyRuntimeChanges(); err != nil {
+		t.Fatalf("expected retry ApplyRuntimeChanges to succeed: %v", err)
+	}
+	afterRetryNFT, _ := os.ReadFile(nftSetsPath)
+	if !strings.Contains(string(afterRetryNFT), "aa:bb:cc:dd:ee:12") {
+		t.Fatalf("expected nftables-sets.nft updated after retry, got:\n%s", string(afterRetryNFT))
 	}
 }

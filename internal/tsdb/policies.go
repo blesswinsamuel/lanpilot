@@ -2,6 +2,8 @@ package tsdb
 
 import (
 	"fmt"
+	"net"
+	"sort"
 	"strconv"
 	"strings"
 	"time"
@@ -90,51 +92,69 @@ func (s TagSchedule) IsActiveAt(t time.Time) bool {
 	return false
 }
 
-func parseHHMM(raw string) (int, error) {
+func normalizeHHMM(raw string) (string, int, error) {
 	parts := strings.Split(strings.TrimSpace(raw), ":")
 	if len(parts) != 2 {
-		return 0, fmt.Errorf("invalid time %q", raw)
+		return "", 0, fmt.Errorf("invalid time %q", raw)
 	}
 	h, err := strconv.Atoi(parts[0])
 	if err != nil || h < 0 || h > 23 {
-		return 0, fmt.Errorf("invalid hour in %q", raw)
+		return "", 0, fmt.Errorf("invalid hour in %q", raw)
 	}
 	m, err := strconv.Atoi(parts[1])
 	if err != nil || m < 0 || m > 59 {
-		return 0, fmt.Errorf("invalid minute in %q", raw)
+		return "", 0, fmt.Errorf("invalid minute in %q", raw)
 	}
-	return h*60 + m, nil
+	return fmt.Sprintf("%02d:%02d", h, m), h*60 + m, nil
 }
 
-func formatDays(days []int) string {
+func parseHHMM(raw string) (int, error) {
+	_, mins, err := normalizeHHMM(raw)
+	return mins, err
+}
+
+func formatDays(days []int) (string, error) {
 	if len(days) == 0 {
-		return "0,1,2,3,4,5,6"
+		return "0,1,2,3,4,5,6", nil
 	}
-	parts := make([]string, 0, len(days))
+	seen := make(map[int]bool, len(days))
+	out := make([]int, 0, len(days))
 	for _, d := range days {
-		if d >= 0 && d <= 6 {
-			parts = append(parts, strconv.Itoa(d))
+		if d < 0 || d > 6 {
+			return "", fmt.Errorf("invalid day of week %d (must be 0..6)", d)
 		}
-	}
-	if len(parts) == 0 {
-		return "0,1,2,3,4,5,6"
-	}
-	return strings.Join(parts, ",")
-}
-
-func parseDays(raw string) []int {
-	if strings.TrimSpace(raw) == "" {
-		return []int{0, 1, 2, 3, 4, 5, 6}
-	}
-	parts := strings.Split(raw, ",")
-	out := make([]int, 0, len(parts))
-	for _, p := range parts {
-		d, err := strconv.Atoi(strings.TrimSpace(p))
-		if err == nil && d >= 0 && d <= 6 {
+		if !seen[d] {
+			seen[d] = true
 			out = append(out, d)
 		}
 	}
-	return out
+	sort.Ints(out)
+	parts := make([]string, len(out))
+	for i, d := range out {
+		parts[i] = strconv.Itoa(d)
+	}
+	return strings.Join(parts, ","), nil
+}
+
+func parseDays(raw string) ([]int, error) {
+	if strings.TrimSpace(raw) == "" {
+		return []int{0, 1, 2, 3, 4, 5, 6}, nil
+	}
+	parts := strings.Split(raw, ",")
+	seen := make(map[int]bool, len(parts))
+	out := make([]int, 0, len(parts))
+	for _, p := range parts {
+		d, err := strconv.Atoi(strings.TrimSpace(p))
+		if err != nil || d < 0 || d > 6 {
+			return nil, fmt.Errorf("invalid stored day of week %q", p)
+		}
+		if !seen[d] {
+			seen[d] = true
+			out = append(out, d)
+		}
+	}
+	sort.Ints(out)
+	return out, nil
 }
 
 // Device overrides CRUD
@@ -152,6 +172,23 @@ func (d *DB) CreateOverride(ov DeviceOverride) (DeviceOverride, error) {
 	}
 	if ov.MAC == "" && ov.IP == "" {
 		return DeviceOverride{}, fmt.Errorf("override requires mac or ip")
+	}
+	if ov.MAC != "" {
+		hw, err := net.ParseMAC(ov.MAC)
+		if err != nil {
+			return DeviceOverride{}, fmt.Errorf("invalid override MAC %q: %w", ov.MAC, err)
+		}
+		ov.MAC = strings.ToLower(hw.String())
+	}
+	if ov.IP != "" {
+		ip := net.ParseIP(ov.IP)
+		if ip == nil {
+			return DeviceOverride{}, fmt.Errorf("invalid override IP %q", ov.IP)
+		}
+		ov.IP = ip.String()
+	}
+	if strings.ContainsAny(ov.Tag, " \t\r\n,;/#{}") {
+		return DeviceOverride{}, fmt.Errorf("invalid override tag %q", ov.Tag)
 	}
 	if ov.CreatedAt.IsZero() {
 		ov.CreatedAt = time.Now()
@@ -188,26 +225,14 @@ func (d *DB) DeleteOverride(id int64) error {
 	if err != nil {
 		return fmt.Errorf("delete device override: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected: %w", err)
+	}
+	if n == 0 {
 		return fmt.Errorf("override %d not found", id)
 	}
 	return nil
-}
-
-func (d *DB) DeleteOverridesForDevice(mac, ip, tag string) error {
-	mac = strings.ToLower(strings.TrimSpace(mac))
-	ip = strings.TrimSpace(ip)
-	tag = strings.ToLower(strings.TrimSpace(tag))
-
-	d.writeMu.Lock()
-	defer d.writeMu.Unlock()
-
-	if mac != "" {
-		_, err := d.db.Exec("DELETE FROM device_overrides WHERE mac = ? AND tag = ?", mac, tag)
-		return err
-	}
-	_, err := d.db.Exec("DELETE FROM device_overrides WHERE ip = ? AND tag = ?", ip, tag)
-	return err
 }
 
 func (d *DB) PurgeExpiredOverrides(now time.Time) (int64, error) {
@@ -239,13 +264,16 @@ func (d *DB) ListActiveOverrides(now time.Time) ([]DeviceOverride, error) {
 		var ov DeviceOverride
 		var expUnix, createdUnix int64
 		if err := rows.Scan(&ov.ID, &ov.MAC, &ov.IP, &ov.Tag, &ov.Action, &ov.Reason, &expUnix, &createdUnix); err != nil {
-			continue
+			return nil, fmt.Errorf("scan device override: %w", err)
 		}
 		if expUnix > 0 {
 			ov.ExpiresAt = time.Unix(expUnix, 0)
 		}
 		ov.CreatedAt = time.Unix(createdUnix, 0)
 		out = append(out, ov)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate device overrides: %w", err)
 	}
 	return out, nil
 }
@@ -273,20 +301,34 @@ func (d *DB) UpsertSchedule(s TagSchedule) (TagSchedule, error) {
 	if s.Action != "add" && s.Action != "remove" {
 		return TagSchedule{}, fmt.Errorf("invalid action %q", s.Action)
 	}
-	if _, err := parseHHMM(s.StartTime); err != nil {
+	startNorm, _, err := normalizeHHMM(s.StartTime)
+	if err != nil {
 		return TagSchedule{}, err
 	}
-	if _, err := parseHHMM(s.EndTime); err != nil {
+	endNorm, _, err := normalizeHHMM(s.EndTime)
+	if err != nil {
 		return TagSchedule{}, err
 	}
+	s.StartTime = startNorm
+	s.EndTime = endNorm
 	if s.TargetType == "device" {
 		s.TargetValue = strings.ToLower(s.TargetValue)
+	}
+	if strings.ContainsAny(s.Tag, " \t\r\n,;/#{}") {
+		return TagSchedule{}, fmt.Errorf("invalid schedule tag %q", s.Tag)
 	}
 	enabledInt := 0
 	if s.Enabled {
 		enabledInt = 1
 	}
-	daysStr := formatDays(s.DaysOfWeek)
+	daysStr, err := formatDays(s.DaysOfWeek)
+	if err != nil {
+		return TagSchedule{}, err
+	}
+	parsedDays, err := parseDays(daysStr)
+	if err != nil {
+		return TagSchedule{}, err
+	}
 
 	d.writeMu.Lock()
 	defer d.writeMu.Unlock()
@@ -301,10 +343,15 @@ func (d *DB) UpsertSchedule(s TagSchedule) (TagSchedule, error) {
 		if err != nil {
 			return TagSchedule{}, fmt.Errorf("update schedule: %w", err)
 		}
-		if n, _ := res.RowsAffected(); n > 0 {
-			s.DaysOfWeek = parseDays(daysStr)
-			return s, nil
+		n, err := res.RowsAffected()
+		if err != nil {
+			return TagSchedule{}, fmt.Errorf("rows affected: %w", err)
 		}
+		if n == 0 {
+			return TagSchedule{}, fmt.Errorf("schedule %d not found", s.ID)
+		}
+		s.DaysOfWeek = parsedDays
+		return s, nil
 	}
 
 	if s.CreatedAt.IsZero() {
@@ -318,8 +365,11 @@ func (d *DB) UpsertSchedule(s TagSchedule) (TagSchedule, error) {
 	if err != nil {
 		return TagSchedule{}, fmt.Errorf("insert schedule: %w", err)
 	}
-	s.ID, _ = res.LastInsertId()
-	s.DaysOfWeek = parseDays(daysStr)
+	s.ID, err = res.LastInsertId()
+	if err != nil {
+		return TagSchedule{}, fmt.Errorf("last insert id: %w", err)
+	}
+	s.DaysOfWeek = parsedDays
 	return s, nil
 }
 
@@ -331,7 +381,11 @@ func (d *DB) DeleteSchedule(id int64) error {
 	if err != nil {
 		return fmt.Errorf("delete schedule: %w", err)
 	}
-	if n, _ := res.RowsAffected(); n == 0 {
+	n, err := res.RowsAffected()
+	if err != nil {
+		return fmt.Errorf("rows affected: %w", err)
+	}
+	if n == 0 {
 		return fmt.Errorf("schedule %d not found", id)
 	}
 	return nil
@@ -355,12 +409,19 @@ func (d *DB) ListSchedules() ([]TagSchedule, error) {
 		var enabledInt int
 		var createdUnix int64
 		if err := rows.Scan(&s.ID, &s.Name, &s.TargetType, &s.TargetValue, &s.Tag, &s.Action, &daysStr, &s.StartTime, &s.EndTime, &enabledInt, &createdUnix); err != nil {
-			continue
+			return nil, fmt.Errorf("scan schedule: %w", err)
 		}
-		s.DaysOfWeek = parseDays(daysStr)
+		days, err := parseDays(daysStr)
+		if err != nil {
+			return nil, fmt.Errorf("schedule %d: %w", s.ID, err)
+		}
+		s.DaysOfWeek = days
 		s.Enabled = enabledInt != 0
 		s.CreatedAt = time.Unix(createdUnix, 0)
 		out = append(out, s)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate schedules: %w", err)
 	}
 	return out, nil
 }
@@ -368,6 +429,7 @@ func (d *DB) ListSchedules() ([]TagSchedule, error) {
 // Audit log
 
 func (d *DB) RecordAudit(actor, action, target, details string) error {
+	actor = strings.TrimSpace(actor)
 	if actor == "" {
 		actor = "admin"
 	}
@@ -405,10 +467,13 @@ func (d *DB) ListAuditLog(limit int) ([]AuditEntry, error) {
 		var e AuditEntry
 		var tsUnix int64
 		if err := rows.Scan(&e.ID, &tsUnix, &e.Actor, &e.Action, &e.Target, &e.Details); err != nil {
-			continue
+			return nil, fmt.Errorf("scan audit log: %w", err)
 		}
 		e.Timestamp = time.Unix(tsUnix, 0)
 		out = append(out, e)
+	}
+	if err := rows.Err(); err != nil {
+		return nil, fmt.Errorf("iterate audit log: %w", err)
 	}
 	return out, nil
 }
