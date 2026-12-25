@@ -266,6 +266,7 @@ func main() {
 		DnsmasqHostsPath:     os.Getenv("DNSMASQ_HOSTS_PATH"),
 		DnsmasqAddressesPath: os.Getenv("DNSMASQ_ADDRESSES_PATH"),
 		NftablesSetsPath:     os.Getenv("NFTABLES_SETS_PATH"),
+		NftablesTable:        os.Getenv("NFTABLES_TABLE"),
 	})
 	if err != nil {
 		log.Printf("warn: failed to initialize network manager: %v", err)

@@ -5,10 +5,12 @@ import (
 	"context"
 	"fmt"
 	"log"
+	"net"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"slices"
+	"sort"
 	"strings"
 	"sync"
 	"time"
@@ -33,10 +35,65 @@ type DnsRecord struct {
 	Aliases []string `yaml:"aliases" json:"aliases"`
 }
 
+// NftablesSetDef defines a mapping from device tags / explicit device IDs to an nftables set.
+type NftablesSetDef struct {
+	Name        string   `yaml:"name" json:"name"`
+	Type        string   `yaml:"type" json:"type"` // "mac" or "ip"
+	NftTypeof   string   `yaml:"nft_typeof,omitempty" json:"nft_typeof,omitempty"`
+	Tags        []string `yaml:"tags,omitempty" json:"tags,omitempty"`
+	ExcludeTags []string `yaml:"exclude_tags,omitempty" json:"exclude_tags,omitempty"`
+	Devices     []string `yaml:"devices,omitempty" json:"devices,omitempty"`
+	Description string   `yaml:"description,omitempty" json:"description,omitempty"`
+}
+
+func (s NftablesSetDef) resolvedType() string {
+	t := strings.ToLower(strings.TrimSpace(s.Type))
+	if t == "ip" || t == "ipv4" {
+		return "ip"
+	}
+	return "mac"
+}
+
+func (s NftablesSetDef) resolvedTypeof() string {
+	if strings.TrimSpace(s.NftTypeof) != "" {
+		return strings.TrimSpace(s.NftTypeof)
+	}
+	if s.resolvedType() == "ip" {
+		return "ip daddr"
+	}
+	return "ether saddr"
+}
+
+// TagOverride represents a dynamic runtime tag override (e.g. from SQLite overrides or schedules).
+type TagOverride struct {
+	MAC    string
+	IP     string
+	Tag    string
+	Action string // "add" or "remove"
+}
+
+// NftablesSetStatus describes a configured nftables set and its currently resolved elements.
+type NftablesSetStatus struct {
+	Def      NftablesSetDef `json:"def"`
+	Typeof   string         `json:"typeof"`
+	Elements []string       `json:"elements"`
+}
+
+// ReloadStatus reports the outcome of the most recent config render and service reload.
+type ReloadStatus struct {
+	DnsmasqOK      bool      `json:"dnsmasq_ok"`
+	DnsmasqError   string    `json:"dnsmasq_error,omitempty"`
+	NftablesOK     bool      `json:"nftables_ok"`
+	NftablesError  string    `json:"nftables_error,omitempty"`
+	LastReloadTime time.Time `json:"last_reload_time,omitempty"`
+	ConfigError    string    `json:"config_error,omitempty"`
+}
+
 type DevicesConfig struct {
-	Version    int         `yaml:"version" json:"version"`
-	Devices    []Device    `yaml:"devices" json:"devices"`
-	DnsRecords []DnsRecord `yaml:"dns_records" json:"dns_records"`
+	Version      int              `yaml:"version" json:"version"`
+	Devices      []Device         `yaml:"devices" json:"devices"`
+	DnsRecords   []DnsRecord      `yaml:"dns_records" json:"dns_records"`
+	NftablesSets []NftablesSetDef `yaml:"nftables_sets,omitempty" json:"nftables_sets,omitempty"`
 }
 
 // isWildcardName reports whether a DNS name is a wildcard (e.g. "*.home.bless.win").
@@ -58,7 +115,13 @@ type Manager struct {
 	dnsmasqHosts        string
 	dnsmasqAddresses    string
 	nftablesSets        string
+	nftablesTable       string
 	lastExternalModTime time.Time
+	reloadStatus        ReloadStatus
+	overridesProvider   func() []TagOverride
+	reloadDnsmasqFn     func() error
+	validateDnsmasqFn   func(dhcpHosts, hosts, addresses []byte) error
+	applyNftablesFn     func(table string, includeNFT, applyScript []byte) error
 }
 
 type Options struct {
@@ -67,6 +130,8 @@ type Options struct {
 	DnsmasqHostsPath     string
 	DnsmasqAddressesPath string
 	NftablesSetsPath     string
+	NftablesTable        string
+	DisableSystemReload  bool
 }
 
 func NewManager(opts Options) (*Manager, error) {
@@ -98,6 +163,13 @@ func NewManager(opts Options) (*Manager, error) {
 	if nftSets == "" {
 		nftSets = filepath.Join(stateDir, "nftables-sets.nft")
 	}
+	nftTable := strings.TrimSpace(opts.NftablesTable)
+	if nftTable == "" {
+		nftTable = strings.TrimSpace(os.Getenv("NFTABLES_TABLE"))
+	}
+	if nftTable == "" {
+		nftTable = "ip filter"
+	}
 
 	m := &Manager{
 		devicesPath:      devicesPath,
@@ -105,6 +177,20 @@ func NewManager(opts Options) (*Manager, error) {
 		dnsmasqHosts:     hosts,
 		dnsmasqAddresses: addresses,
 		nftablesSets:     nftSets,
+		nftablesTable:    nftTable,
+		reloadStatus: ReloadStatus{
+			DnsmasqOK:  true,
+			NftablesOK: true,
+		},
+		validateDnsmasqFn: validateDnsmasqFiles,
+		applyNftablesFn:   validateAndApplyNftables,
+	}
+	if opts.DisableSystemReload {
+		m.validateDnsmasqFn = func(_, _, _ []byte) error { return nil }
+		m.reloadDnsmasqFn = func() error { return nil }
+		m.applyNftablesFn = func(_ string, _, _ []byte) error { return nil }
+	} else {
+		m.reloadDnsmasqFn = m.reloadDnsmasq
 	}
 
 	if err := m.Load(); err != nil {
@@ -114,13 +200,21 @@ func NewManager(opts Options) (*Manager, error) {
 		log.Printf("info: %s does not exist yet; will initialize empty config", devicesPath)
 		m.cfg = DevicesConfig{Version: 1}
 	} else {
-		// Render initial files from existing devices.yaml on startup
 		m.mu.Lock()
-		_ = m.renderAndReloadLocked()
+		if err := m.renderAndReloadLocked(false); err != nil {
+			log.Printf("warn: initial render/reload returned error: %v", err)
+		}
 		m.mu.Unlock()
 	}
 
 	return m, nil
+}
+
+// SetOverridesProvider registers a callback returning active runtime tag overrides.
+func (m *Manager) SetOverridesProvider(fn func() []TagOverride) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	m.overridesProvider = fn
 }
 
 func (m *Manager) Load() error {
@@ -134,10 +228,12 @@ func (m *Manager) Load() error {
 
 	var cfg DevicesConfig
 	if err := yaml.Unmarshal(data, &cfg); err != nil {
+		m.reloadStatus.ConfigError = fmt.Sprintf("unmarshal %s: %v", m.devicesPath, err)
 		return fmt.Errorf("unmarshal yaml: %w", err)
 	}
 
 	m.cfg = cfg
+	m.reloadStatus.ConfigError = ""
 	if info, err := os.Stat(m.devicesPath); err == nil {
 		m.lastExternalModTime = info.ModTime()
 	}
@@ -150,6 +246,30 @@ func (m *Manager) SaveAndApply() error {
 	defer m.mu.Unlock()
 
 	return m.saveAndApplyLocked()
+}
+
+// ApplyRuntimeChanges re-renders outputs with the latest runtime overrides and reloads changed services.
+func (m *Manager) ApplyRuntimeChanges() error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	return m.renderAndReloadLocked(false)
+}
+
+// ReloadNow forces validation, re-render, and reload of dnsmasq and nftables.
+func (m *Manager) ReloadNow() (ReloadStatus, error) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+
+	err := m.renderAndReloadLocked(true)
+	return m.reloadStatus, err
+}
+
+// GetReloadStatus returns the latest reload status snapshot.
+func (m *Manager) GetReloadStatus() ReloadStatus {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.reloadStatus
 }
 
 func (m *Manager) saveAndApplyLocked() error {
@@ -168,6 +288,7 @@ func (m *Manager) saveAndApplyLocked() error {
 		return fmt.Errorf("write tmp file: %w", err)
 	}
 	if err := os.Rename(tmpFile, m.devicesPath); err != nil {
+		_ = os.Remove(tmpFile)
 		return fmt.Errorf("rename to %s: %w", m.devicesPath, err)
 	}
 
@@ -175,25 +296,214 @@ func (m *Manager) saveAndApplyLocked() error {
 		m.lastExternalModTime = info.ModTime()
 	}
 
-	return m.renderAndReloadLocked()
+	return m.renderAndReloadLocked(false)
 }
 
-// writeIfChanged writes data to path only if the current contents differ and
-// reports whether a write happened.
-func writeIfChanged(path string, data []byte) bool {
+// writeIfChanged writes data to path atomically only if the current contents differ
+// and reports whether a write happened.
+func writeIfChanged(path string, data []byte) (bool, error) {
 	if existing, err := os.ReadFile(path); err == nil && bytes.Equal(existing, data) {
-		return false
+		return false, nil
 	}
-	if err := os.WriteFile(path, data, 0644); err != nil {
-		log.Printf("warn: failed writing %s: %v", path, err)
-		return false
+	if err := os.MkdirAll(filepath.Dir(path), 0755); err != nil {
+		return false, fmt.Errorf("mkdir for %s: %w", path, err)
 	}
-	return true
+	tmpPath := fmt.Sprintf("%s.tmp.%d", path, time.Now().UnixNano())
+	if err := os.WriteFile(tmpPath, data, 0644); err != nil {
+		return false, fmt.Errorf("write %s: %w", tmpPath, err)
+	}
+	if err := os.Rename(tmpPath, path); err != nil {
+		_ = os.Remove(tmpPath)
+		return false, fmt.Errorf("rename %s -> %s: %w", tmpPath, path, err)
+	}
+	return true, nil
 }
 
-func (m *Manager) renderAndReloadLocked() error {
-	changed := false
-	// 1. Render dnsmasq.dhcp-hosts
+func (m *Manager) getOverridesLocked() []TagOverride {
+	if m.overridesProvider == nil {
+		return nil
+	}
+	return m.overridesProvider()
+}
+
+func computeEffectiveTags(dev Device, overrides []TagOverride) []string {
+	tagSet := make(map[string]bool, len(dev.Tags))
+	for _, t := range dev.Tags {
+		tt := strings.ToLower(strings.TrimSpace(t))
+		if tt != "" {
+			tagSet[tt] = true
+		}
+	}
+	devMAC := strings.ToLower(strings.TrimSpace(dev.MAC))
+	devIP := strings.TrimSpace(dev.IP)
+	for _, ov := range overrides {
+		ovTag := strings.ToLower(strings.TrimSpace(ov.Tag))
+		if ovTag == "" {
+			continue
+		}
+		ovMAC := strings.ToLower(strings.TrimSpace(ov.MAC))
+		ovIP := strings.TrimSpace(ov.IP)
+		matched := false
+		if ovMAC != "" && devMAC != "" && ovMAC == devMAC {
+			matched = true
+		} else if ovIP != "" && devIP != "" && ovIP == devIP {
+			matched = true
+		}
+		if !matched {
+			continue
+		}
+		if ov.Action == "remove" {
+			delete(tagSet, ovTag)
+		} else {
+			tagSet[ovTag] = true
+		}
+	}
+	res := make([]string, 0, len(tagSet))
+	for t := range tagSet {
+		res = append(res, t)
+	}
+	sort.Strings(res)
+	return res
+}
+
+func (m *Manager) resolveNftablesSetsLocked(overrides []TagOverride) []NftablesSetStatus {
+	defs := m.cfg.NftablesSets
+	statuses := make([]NftablesSetStatus, 0, len(defs))
+
+	// Index unconfigured devices mentioned only by runtime overrides (e.g. pausing a dynamic DHCP guest).
+	type pseudoDev struct {
+		mac  string
+		ip   string
+		tags map[string]bool
+	}
+	configuredMACs := make(map[string]bool, len(m.cfg.Devices))
+	configuredIPs := make(map[string]bool, len(m.cfg.Devices))
+	for _, d := range m.cfg.Devices {
+		if d.MAC != "" {
+			configuredMACs[strings.ToLower(d.MAC)] = true
+		}
+		if d.IP != "" {
+			configuredIPs[d.IP] = true
+		}
+	}
+	extraByKey := make(map[string]*pseudoDev)
+	for _, ov := range overrides {
+		ovMAC := strings.ToLower(strings.TrimSpace(ov.MAC))
+		ovIP := strings.TrimSpace(ov.IP)
+		ovTag := strings.ToLower(strings.TrimSpace(ov.Tag))
+		if ovTag == "" || (ovMAC == "" && ovIP == "") {
+			continue
+		}
+		if (ovMAC != "" && configuredMACs[ovMAC]) || (ovIP != "" && configuredIPs[ovIP]) {
+			continue
+		}
+		key := ovMAC
+		if key == "" {
+			key = ovIP
+		}
+		pd, ok := extraByKey[key]
+		if !ok {
+			pd = &pseudoDev{mac: ovMAC, ip: ovIP, tags: make(map[string]bool)}
+			extraByKey[key] = pd
+		}
+		if ov.Action == "remove" {
+			delete(pd.tags, ovTag)
+		} else {
+			pd.tags[ovTag] = true
+		}
+	}
+
+	matchTags := func(def NftablesSetDef, tags []string) bool {
+		if len(def.Tags) == 0 {
+			return false
+		}
+		hasMatch := false
+		for _, want := range def.Tags {
+			if slices.Contains(tags, strings.ToLower(strings.TrimSpace(want))) {
+				hasMatch = true
+				break
+			}
+		}
+		if !hasMatch {
+			return false
+		}
+		for _, ex := range def.ExcludeTags {
+			if slices.Contains(tags, strings.ToLower(strings.TrimSpace(ex))) {
+				return false
+			}
+		}
+		return true
+	}
+
+	for _, def := range defs {
+		seen := make(map[string]bool)
+		var elems []string
+		addElem := func(val string) {
+			v := strings.ToLower(strings.TrimSpace(val))
+			if v == "" || seen[v] {
+				return
+			}
+			seen[v] = true
+			elems = append(elems, v)
+		}
+
+		setType := def.resolvedType()
+
+		for _, dev := range m.cfg.Devices {
+			effTags := computeEffectiveTags(dev, overrides)
+			matched := false
+			if len(def.Devices) > 0 {
+				if slices.Contains(def.Devices, dev.ID) {
+					matched = true
+				} else {
+					for _, h := range dev.Hostnames {
+						if slices.Contains(def.Devices, h) {
+							matched = true
+							break
+						}
+					}
+				}
+			}
+			if !matched && matchTags(def, effTags) {
+				matched = true
+			}
+			if !matched {
+				continue
+			}
+			if setType == "ip" {
+				addElem(dev.IP)
+			} else {
+				addElem(dev.MAC)
+			}
+		}
+
+		for _, pd := range extraByKey {
+			tags := make([]string, 0, len(pd.tags))
+			for t := range pd.tags {
+				tags = append(tags, t)
+			}
+			if !matchTags(def, tags) {
+				continue
+			}
+			if setType == "ip" {
+				addElem(pd.ip)
+			} else {
+				addElem(pd.mac)
+			}
+		}
+
+		sort.Strings(elems)
+		statuses = append(statuses, NftablesSetStatus{
+			Def:      def,
+			Typeof:   def.resolvedTypeof(),
+			Elements: elems,
+		})
+	}
+
+	return statuses
+}
+
+func (m *Manager) renderDnsmasqLocked() (dhcpHosts, hosts, addresses []byte) {
 	var dhcpHostsLines []string
 	for _, dev := range m.cfg.Devices {
 		if dev.MAC == "" || dev.IP == "" {
@@ -216,9 +526,8 @@ func (m *Manager) renderAndReloadLocked() error {
 		}
 		dhcpHostsLines = append(dhcpHostsLines, entry)
 	}
-	changed = writeIfChanged(m.dnsmasqDhcpHosts, []byte(strings.Join(dhcpHostsLines, "\n")+"\n")) || changed
+	dhcpHosts = []byte(strings.Join(dhcpHostsLines, "\n") + "\n")
 
-	// 2. Render dnsmasq.hosts (regular names) and dnsmasq.addresses (wildcard names)
 	var hostsLines []string
 	var addressLines []string
 	seenAddresses := map[string]bool{}
@@ -275,105 +584,228 @@ func (m *Manager) renderAndReloadLocked() error {
 			hostsLines = append(hostsLines, fmt.Sprintf("%s\t%s", rec.IP, strings.Join(names, " ")))
 		}
 	}
-	changed = writeIfChanged(m.dnsmasqHosts, []byte(strings.Join(hostsLines, "\n")+"\n")) || changed
-	changed = writeIfChanged(m.dnsmasqAddresses, []byte(strings.Join(addressLines, "\n")+"\n")) || changed
 
-	// 3. Render nftables-sets.nft
-	var iotInternetMACs, chromecastMACs, fireMACs, atombergMACs []string
-	var haIPs, haMACs, blessMacIPs []string
+	hosts = []byte(strings.Join(hostsLines, "\n") + "\n")
+	addresses = []byte(strings.Join(addressLines, "\n") + "\n")
+	return dhcpHosts, hosts, addresses
+}
 
-	for _, dev := range m.cfg.Devices {
-		if slices.Contains(dev.Tags, "allow_internet") && dev.MAC != "" {
-			iotInternetMACs = append(iotInternetMACs, dev.MAC)
-		}
-		if slices.Contains(dev.Tags, "cast_target") && dev.MAC != "" {
-			chromecastMACs = append(chromecastMACs, dev.MAC)
-		}
-		if slices.Contains(dev.Tags, "kiosk") && dev.MAC != "" {
-			fireMACs = append(fireMACs, dev.MAC)
-		}
-		if (dev.ID == "den-atomberg-fan" || slices.Contains(dev.Hostnames, "den-atomberg-fan")) && dev.MAC != "" {
-			atombergMACs = append(atombergMACs, dev.MAC)
-		}
-		if dev.ID == "home-assistant" || slices.Contains(dev.Hostnames, "home-assistant") {
-			if dev.IP != "" {
-				haIPs = append(haIPs, dev.IP)
-			}
-			if dev.MAC != "" {
-				haMACs = append(haMACs, dev.MAC)
-			}
-		}
-		if (dev.ID == "bless-mac-wired" || slices.Contains(dev.Hostnames, "bless-mac-wired")) && dev.IP != "" {
-			blessMacIPs = append(blessMacIPs, dev.IP)
+func renderNftablesInclude(statuses []NftablesSetStatus) []byte {
+	var b strings.Builder
+	b.WriteString("# Generated by lanpilot -- DO NOT EDIT DIRECTLY\n\n")
+	for _, st := range statuses {
+		if len(st.Elements) == 0 {
+			fmt.Fprintf(&b, "set %s {\n  typeof %s\n}\n\n", st.Def.Name, st.Typeof)
+		} else {
+			fmt.Fprintf(&b, "set %s {\n  typeof %s\n  elements = {\n    %s\n  }\n}\n\n",
+				st.Def.Name, st.Typeof, strings.Join(st.Elements, ",\n    "))
 		}
 	}
+	return []byte(b.String())
+}
 
-	formatSet := func(name string, setType string, elements []string) string {
-		if len(elements) == 0 {
-			return fmt.Sprintf("set %s {\n  typeof %s\n}\n", name, setType)
+func renderNftablesAtomicApply(table string, statuses []NftablesSetStatus) []byte {
+	var b strings.Builder
+	b.WriteString("# Atomic set update generated by lanpilot\n")
+	for _, st := range statuses {
+		fmt.Fprintf(&b, "flush set %s %s\n", table, st.Def.Name)
+		if len(st.Elements) > 0 {
+			fmt.Fprintf(&b, "add element %s %s { %s }\n", table, st.Def.Name, strings.Join(st.Elements, ", "))
 		}
-		return fmt.Sprintf("set %s {\n  typeof %s\n  elements = {\n    %s\n  }\n}\n",
-			name, setType, strings.Join(elements, ",\n    "))
 	}
+	return []byte(b.String())
+}
 
-	setsNFT := strings.Join([]string{
-		"# Generated by lanpilot -- DO NOT EDIT DIRECTLY\n",
-		formatSet("iot_devices_requiring_internet", "ether saddr", iotInternetMACs),
-		formatSet("google_chromecast_devices", "ether saddr", chromecastMACs),
-		formatSet("amazon_fire", "ether saddr", fireMACs),
-		formatSet("atomberg_fan", "ether saddr", atombergMACs),
-		formatSet("home_assistant_ips", "ip daddr", haIPs),
-		formatSet("home_assistant_macs", "ether saddr", haMACs),
-		formatSet("bless_mac_ips", "ip daddr", blessMacIPs),
-	}, "\n")
+func (m *Manager) renderAndReloadLocked(force bool) error {
+	overrides := m.getOverridesLocked()
+	dhcpHostsBytes, hostsBytes, addressesBytes := m.renderDnsmasqLocked()
+	setStatuses := m.resolveNftablesSetsLocked(overrides)
+	setsNFT := renderNftablesInclude(setStatuses)
 
-	changed = writeIfChanged(m.nftablesSets, []byte(setsNFT)) || changed
+	var errs []string
+	dnsChanged := false
+	nftChanged := false
 
-	if !changed {
+	// Check which files changed
+	dhcpChanged := !fileEquals(m.dnsmasqDhcpHosts, dhcpHostsBytes)
+	hostsChanged := !fileEquals(m.dnsmasqHosts, hostsBytes)
+	addrChanged := !fileEquals(m.dnsmasqAddresses, addressesBytes)
+	dnsChanged = dhcpChanged || hostsChanged || addrChanged
+	nftChanged = !fileEquals(m.nftablesSets, setsNFT)
+
+	if !dnsChanged && !nftChanged && !force {
 		return nil
 	}
 
-	// 4. Signal dnsmasq SIGHUP
-	m.reloadDnsmasq()
+	m.reloadStatus.LastReloadTime = time.Now()
 
-	// 5. Apply nftables sets
-	m.reloadNftables()
+	// Validate & write dnsmasq files
+	if dnsChanged || force {
+		if err := m.validateDnsmasqFn(dhcpHostsBytes, hostsBytes, addressesBytes); err != nil {
+			m.reloadStatus.DnsmasqOK = false
+			m.reloadStatus.DnsmasqError = err.Error()
+			errs = append(errs, fmt.Sprintf("dnsmasq validation: %v", err))
+		} else {
+			if _, err := writeIfChanged(m.dnsmasqDhcpHosts, dhcpHostsBytes); err != nil {
+				errs = append(errs, err.Error())
+			}
+			if _, err := writeIfChanged(m.dnsmasqHosts, hostsBytes); err != nil {
+				errs = append(errs, err.Error())
+			}
+			if _, err := writeIfChanged(m.dnsmasqAddresses, addressesBytes); err != nil {
+				errs = append(errs, err.Error())
+			}
+			if err := m.reloadDnsmasqFn(); err != nil {
+				m.reloadStatus.DnsmasqOK = false
+				m.reloadStatus.DnsmasqError = err.Error()
+				errs = append(errs, fmt.Sprintf("dnsmasq reload: %v", err))
+			} else {
+				m.reloadStatus.DnsmasqOK = true
+				m.reloadStatus.DnsmasqError = ""
+			}
+		}
+	}
 
+	// Validate, write, and atomically apply nftables sets
+	if (nftChanged || force) && len(setStatuses) > 0 {
+		applyScript := renderNftablesAtomicApply(m.nftablesTable, setStatuses)
+		if err := m.applyNftablesFn(m.nftablesTable, setsNFT, applyScript); err != nil {
+			m.reloadStatus.NftablesOK = false
+			m.reloadStatus.NftablesError = err.Error()
+			errs = append(errs, fmt.Sprintf("nftables: %v", err))
+		} else {
+			m.reloadStatus.NftablesOK = true
+			m.reloadStatus.NftablesError = ""
+		}
+		// Always persist the includable sets file if syntax passes or no nft binary exists
+		if _, err := writeIfChanged(m.nftablesSets, setsNFT); err != nil {
+			errs = append(errs, err.Error())
+		}
+	} else if nftChanged || force {
+		if _, err := writeIfChanged(m.nftablesSets, setsNFT); err != nil {
+			errs = append(errs, err.Error())
+		}
+		m.reloadStatus.NftablesOK = true
+		m.reloadStatus.NftablesError = ""
+	}
+
+	if len(errs) > 0 {
+		return fmt.Errorf("%s", strings.Join(errs, "; "))
+	}
 	return nil
 }
 
-func (m *Manager) reloadDnsmasq() {
-	// Attempt pkill -HUP dnsmasq or systemctl kill -s HUP dnsmasq.
-	// --kill-who=main avoids signaling a pre-start control process while
-	// dnsmasq is still starting up, which would abort the start.
+func fileEquals(path string, data []byte) bool {
+	existing, err := os.ReadFile(path)
+	return err == nil && bytes.Equal(existing, data)
+}
+
+func validateDnsmasqFiles(dhcpHosts, hosts, addresses []byte) error {
+	dnsmasqBin, err := exec.LookPath("dnsmasq")
+	if err != nil {
+		// dnsmasq not installed in this environment (e.g. dev machine / tests).
+		return nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "lanpilot-dnsmasq-check-*")
+	if err != nil {
+		return fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	dhcpFile := filepath.Join(tmpDir, "dnsmasq.dhcp-hosts")
+	hostsFile := filepath.Join(tmpDir, "dnsmasq.hosts")
+	addrFile := filepath.Join(tmpDir, "dnsmasq.addresses")
+	if err := os.WriteFile(dhcpFile, dhcpHosts, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(hostsFile, hosts, 0644); err != nil {
+		return err
+	}
+	if err := os.WriteFile(addrFile, addresses, 0644); err != nil {
+		return err
+	}
+
+	cmd := exec.Command(dnsmasqBin, "--test",
+		"--conf-file="+addrFile,
+		"--dhcp-hostsfile="+dhcpFile,
+		"--addn-hosts="+hostsFile,
+	)
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		return fmt.Errorf("%w: %s", err, strings.TrimSpace(string(out)))
+	}
+	return nil
+}
+
+func validateAndApplyNftables(table string, includeNFT, applyScript []byte) error {
+	nftBin, err := exec.LookPath("nft")
+	if err != nil {
+		// nft not installed in this environment (e.g. dev machine / tests).
+		return nil
+	}
+
+	tmpDir, err := os.MkdirTemp("", "lanpilot-nft-check-*")
+	if err != nil {
+		return fmt.Errorf("create temp dir: %w", err)
+	}
+	defer os.RemoveAll(tmpDir)
+
+	// 1. Validate the includable sets syntax wrapped inside table <family> <table>.
+	wrapped := fmt.Sprintf("table %s {\n%s\n}\n", table, string(includeNFT))
+	checkFile := filepath.Join(tmpDir, "check-include.nft")
+	if err := os.WriteFile(checkFile, []byte(wrapped), 0644); err != nil {
+		return err
+	}
+	if out, err := exec.Command(nftBin, "-c", "-f", checkFile).CombinedOutput(); err != nil {
+		return fmt.Errorf("include syntax check failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+
+	// 2. Dry-run and apply the atomic flush/add element script against the live kernel table.
+	applyFile := filepath.Join(tmpDir, "apply-sets.nft")
+	if err := os.WriteFile(applyFile, applyScript, 0644); err != nil {
+		return err
+	}
+	if out, err := exec.Command(nftBin, "-c", "-f", applyFile).CombinedOutput(); err != nil {
+		return fmt.Errorf("dry-run apply failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	if out, err := exec.Command(nftBin, "-f", applyFile).CombinedOutput(); err != nil {
+		return fmt.Errorf("apply failed: %w (%s)", err, strings.TrimSpace(string(out)))
+	}
+	log.Printf("info: successfully validated and applied nftables sets to table %s", table)
+	return nil
+}
+
+func (m *Manager) reloadDnsmasq() error {
 	if _, err := exec.LookPath("systemctl"); err == nil {
 		out, err := exec.Command("systemctl", "kill", "--kill-who=main", "-s", "HUP", "dnsmasq").CombinedOutput()
 		if err == nil {
 			log.Printf("info: successfully sent SIGHUP to dnsmasq via systemctl")
-			return
+			return nil
 		}
-		log.Printf("debug: systemctl kill -s HUP dnsmasq: %v (%s)", err, strings.TrimSpace(string(out)))
+		if _, pkillErr := exec.LookPath("pkill"); pkillErr == nil {
+			pOut, pErr := exec.Command("pkill", "-HUP", "dnsmasq").CombinedOutput()
+			if pErr == nil {
+				log.Printf("info: successfully sent SIGHUP to dnsmasq via pkill")
+				return nil
+			}
+			return fmt.Errorf("systemctl: %v (%s); pkill: %v (%s)",
+				err, strings.TrimSpace(string(out)),
+				pErr, strings.TrimSpace(string(pOut)))
+		}
+		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
 
 	if _, err := exec.LookPath("pkill"); err == nil {
 		out, err := exec.Command("pkill", "-HUP", "dnsmasq").CombinedOutput()
 		if err == nil {
 			log.Printf("info: successfully sent SIGHUP to dnsmasq via pkill")
-			return
+			return nil
 		}
-		log.Printf("debug: pkill -HUP dnsmasq: %v (%s)", err, strings.TrimSpace(string(out)))
+		return fmt.Errorf("%v (%s)", err, strings.TrimSpace(string(out)))
 	}
-}
 
-func (m *Manager) reloadNftables() {
-	if _, err := exec.LookPath("nft"); err == nil {
-		out, err := exec.Command("nft", "-f", m.nftablesSets).CombinedOutput()
-		if err != nil {
-			log.Printf("warn: nft -f %s failed: %v (%s)", m.nftablesSets, err, strings.TrimSpace(string(out)))
-			return
-		}
-		log.Printf("info: successfully reloaded nftables sets from %s", m.nftablesSets)
-	}
+	return nil
 }
 
 func (m *Manager) StartWatcher(ctx context.Context) error {
@@ -420,7 +852,9 @@ func (m *Manager) StartWatcher(ctx context.Context) error {
 					return
 				}
 				m.mu.Lock()
-				_ = m.renderAndReloadLocked()
+				if err := m.renderAndReloadLocked(false); err != nil {
+					log.Printf("warn: reload after external edit failed: %v", err)
+				}
 				m.mu.Unlock()
 			})
 		}
@@ -451,6 +885,37 @@ func (m *Manager) StartWatcher(ctx context.Context) error {
 	return nil
 }
 
+// Validation helpers
+
+func validateDeviceInput(dev Device) error {
+	if strings.TrimSpace(dev.MAC) != "" {
+		if _, err := net.ParseMAC(strings.TrimSpace(dev.MAC)); err != nil {
+			return fmt.Errorf("invalid MAC address %q: %w", dev.MAC, err)
+		}
+	}
+	if strings.TrimSpace(dev.IP) != "" {
+		ip := net.ParseIP(strings.TrimSpace(dev.IP))
+		if ip == nil || ip.To4() == nil {
+			return fmt.Errorf("invalid IPv4 address %q", dev.IP)
+		}
+	}
+	if strings.TrimSpace(dev.MAC) == "" && strings.TrimSpace(dev.IP) == "" {
+		return fmt.Errorf("device requires at least a MAC or IP address")
+	}
+	return nil
+}
+
+func validateDnsRecordInput(rec DnsRecord) error {
+	if strings.TrimSpace(rec.Name) == "" {
+		return fmt.Errorf("DNS record name is required")
+	}
+	ip := net.ParseIP(strings.TrimSpace(rec.IP))
+	if ip == nil {
+		return fmt.Errorf("invalid IP address %q", rec.IP)
+	}
+	return nil
+}
+
 // In-memory CRUD methods
 
 func (m *Manager) GetDevices() []Device {
@@ -461,13 +926,42 @@ func (m *Manager) GetDevices() []Device {
 	return res
 }
 
+func (m *Manager) GetNftablesSets() []NftablesSetDef {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	res := make([]NftablesSetDef, len(m.cfg.NftablesSets))
+	copy(res, m.cfg.NftablesSets)
+	return res
+}
+
+func (m *Manager) GetNftablesSetStatuses() []NftablesSetStatus {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return m.resolveNftablesSetsLocked(m.getOverridesLocked())
+}
+
+// EffectiveTags returns the device's tags after applying active runtime overrides.
+func (m *Manager) EffectiveTags(dev Device) []string {
+	m.mu.RLock()
+	defer m.mu.RUnlock()
+	return computeEffectiveTags(dev, m.getOverridesLocked())
+}
+
 func (m *Manager) UpsertDevice(dev Device) error {
+	dev.MAC = strings.ToLower(strings.TrimSpace(dev.MAC))
+	dev.IP = strings.TrimSpace(dev.IP)
+	dev.Name = strings.TrimSpace(dev.Name)
+	dev.Vlan = strings.TrimSpace(dev.Vlan)
+	if err := validateDeviceInput(dev); err != nil {
+		return err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 
 	found := false
 	for i, existing := range m.cfg.Devices {
-		if existing.ID == dev.ID || (dev.MAC != "" && existing.MAC == dev.MAC && existing.Vlan == dev.Vlan) {
+		if existing.ID == dev.ID || (dev.MAC != "" && strings.EqualFold(existing.MAC, dev.MAC) && existing.Vlan == dev.Vlan) {
 			m.cfg.Devices[i] = dev
 			found = true
 			break
@@ -508,6 +1002,12 @@ func (m *Manager) GetDnsRecords() []DnsRecord {
 }
 
 func (m *Manager) UpsertDnsRecord(rec DnsRecord) error {
+	rec.Name = strings.TrimSpace(rec.Name)
+	rec.IP = strings.TrimSpace(rec.IP)
+	if err := validateDnsRecordInput(rec); err != nil {
+		return err
+	}
+
 	m.mu.Lock()
 	defer m.mu.Unlock()
 

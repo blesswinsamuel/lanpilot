@@ -205,7 +205,8 @@ func TestListDevices_KnownAndUnknownWithDHCP(t *testing.T) {
 	_ = os.WriteFile(devicesYaml, []byte("devices:\n  - id: workstation\n    name: static-workstation\n    ip: 10.100.1.10\n    mac: aa:bb:cc:dd:ee:01\n"), 0644)
 	_ = os.WriteFile(netYaml, []byte("vlan:\n"), 0644)
 	netMgr, err := networkmgr.NewManager(networkmgr.Options{
-		DevicesPath: devicesYaml,
+		DevicesPath:         devicesYaml,
+		DisableSystemReload: true,
 	})
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
@@ -427,7 +428,8 @@ func TestLanpilotService_NetworkMgr(t *testing.T) {
 	devicesPath := filepath.Join(tmpDir, "devices.yaml")
 
 	nm, err := networkmgr.NewManager(networkmgr.Options{
-		DevicesPath: devicesPath,
+		DevicesPath:         devicesPath,
+		DisableSystemReload: true,
 	})
 	if err != nil {
 		t.Fatalf("NewManager failed: %v", err)
