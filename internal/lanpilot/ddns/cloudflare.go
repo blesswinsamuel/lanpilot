@@ -5,7 +5,6 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -27,8 +26,9 @@ type CloudflareProvider struct {
 	httpClient *http.Client
 	baseURL    string
 
-	zoneMu     sync.RWMutex
-	cachedZone string
+	zoneMu      sync.RWMutex
+	fixedZone   string
+	cachedZones map[string]string // normalized zone suffix -> zone ID
 }
 
 func NewCloudflareProvider(cfg CloudflareConfig) (*CloudflareProvider, error) {
@@ -44,10 +44,11 @@ func NewCloudflareProvider(cfg CloudflareConfig) (*CloudflareProvider, error) {
 		client = &http.Client{Timeout: 15 * time.Second}
 	}
 	return &CloudflareProvider{
-		cfg:        cfg,
-		httpClient: client,
-		baseURL:    baseURL,
-		cachedZone: cfg.ZoneID,
+		cfg:         cfg,
+		httpClient:  client,
+		baseURL:     baseURL,
+		fixedZone:   strings.TrimSpace(cfg.ZoneID),
+		cachedZones: make(map[string]string),
 	}, nil
 }
 
@@ -60,10 +61,21 @@ type cfZone struct {
 	Name string `json:"name"`
 }
 
+type cfResultInfo struct {
+	Page       int `json:"page"`
+	TotalPages int `json:"total_pages"`
+}
+
 type cfZonesResponse struct {
-	Success bool     `json:"success"`
-	Errors  []cfErr  `json:"errors"`
-	Result  []cfZone `json:"result"`
+	Success    bool         `json:"success"`
+	Errors     []cfErr      `json:"errors"`
+	Result     []cfZone     `json:"result"`
+	ResultInfo cfResultInfo `json:"result_info"`
+}
+
+type cfMutateResponse struct {
+	Success bool    `json:"success"`
+	Errors  []cfErr `json:"errors"`
 }
 
 type cfRecord struct {
@@ -85,61 +97,82 @@ type cfErr struct {
 	Message string `json:"message"`
 }
 
+func matchZoneFromMap(zones map[string]string, domain string) (string, string) {
+	var bestName, bestID string
+	normDomain := strings.ToLower(strings.TrimRight(domain, "."))
+	for zName, zID := range zones {
+		if normDomain == zName || strings.HasSuffix(normDomain, "."+zName) {
+			if len(zName) > len(bestName) {
+				bestName = zName
+				bestID = zID
+			}
+		}
+	}
+	return bestName, bestID
+}
+
 func (p *CloudflareProvider) getZoneID(ctx context.Context, domain string) (string, error) {
+	if p.fixedZone != "" {
+		return p.fixedZone, nil
+	}
+
 	p.zoneMu.RLock()
-	if p.cachedZone != "" {
-		zone := p.cachedZone
+	if _, id := matchZoneFromMap(p.cachedZones, domain); id != "" {
 		p.zoneMu.RUnlock()
-		return zone, nil
+		return id, nil
 	}
 	p.zoneMu.RUnlock()
 
 	p.zoneMu.Lock()
 	defer p.zoneMu.Unlock()
-	if p.cachedZone != "" {
-		return p.cachedZone, nil
+	if _, id := matchZoneFromMap(p.cachedZones, domain); id != "" {
+		return id, nil
 	}
 
-	reqURL := fmt.Sprintf("%s/zones?status=active", p.baseURL)
-	req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
-	if err != nil {
-		return "", err
-	}
-	p.setHeaders(req)
+	for page := 1; page <= 20; page++ {
+		reqURL := fmt.Sprintf("%s/zones?status=active&per_page=50&page=%d", p.baseURL, page)
+		req, err := http.NewRequestWithContext(ctx, http.MethodGet, reqURL, nil)
+		if err != nil {
+			return "", err
+		}
+		p.setHeaders(req)
 
-	resp, err := p.httpClient.Do(req)
-	if err != nil {
-		return "", fmt.Errorf("fetch zones: %w", err)
-	}
-	defer resp.Body.Close()
+		resp, err := p.httpClient.Do(req)
+		if err != nil {
+			return "", fmt.Errorf("fetch zones: %w", sanitizeURLError(err))
+		}
+		body, readErr := readBodyLimited(resp.Body, maxResponseBytes)
+		drainAndClose(resp.Body)
+		if readErr != nil {
+			return "", fmt.Errorf("read zones response: %w", readErr)
+		}
+		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+			return "", fmt.Errorf("zones api status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+		}
 
-	body, _ := io.ReadAll(resp.Body)
-	var zonesResp cfZonesResponse
-	if err := json.Unmarshal(body, &zonesResp); err != nil {
-		return "", fmt.Errorf("unmarshal zones response: %w", err)
-	}
-	if !zonesResp.Success {
-		return "", fmt.Errorf("zones api returned error: %s", formatCFErrors(zonesResp.Errors))
-	}
+		var zonesResp cfZonesResponse
+		if err := json.Unmarshal(body, &zonesResp); err != nil {
+			return "", fmt.Errorf("unmarshal zones response: %w", err)
+		}
+		if !zonesResp.Success {
+			return "", fmt.Errorf("zones api returned error: %s", formatCFErrors(zonesResp.Errors))
+		}
 
-	// Match longest zone suffix
-	var bestMatch cfZone
-	normDomain := strings.ToLower(strings.TrimRight(domain, "."))
-	for _, z := range zonesResp.Result {
-		zName := strings.ToLower(strings.TrimRight(z.Name, "."))
-		if normDomain == zName || strings.HasSuffix(normDomain, "."+zName) {
-			if len(zName) > len(bestMatch.Name) {
-				bestMatch = z
+		for _, z := range zonesResp.Result {
+			zName := strings.ToLower(strings.TrimRight(z.Name, "."))
+			if zName != "" && z.ID != "" {
+				p.cachedZones[zName] = z.ID
 			}
+		}
+		if zonesResp.ResultInfo.TotalPages <= page || len(zonesResp.Result) == 0 {
+			break
 		}
 	}
 
-	if bestMatch.ID == "" {
-		return "", fmt.Errorf("no matching active Cloudflare zone found for domain %q", domain)
+	if _, id := matchZoneFromMap(p.cachedZones, domain); id != "" {
+		return id, nil
 	}
-
-	p.cachedZone = bestMatch.ID
-	return bestMatch.ID, nil
+	return "", fmt.Errorf("no matching active Cloudflare zone found for domain %q", domain)
 }
 
 func (p *CloudflareProvider) Update(ctx context.Context, req UpdateRequest) (*UpdateResult, error) {
@@ -216,11 +249,17 @@ func (p *CloudflareProvider) listRecords(ctx context.Context, zoneID, domain str
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, err
+		return nil, sanitizeURLError(err)
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
-	body, _ := io.ReadAll(resp.Body)
+	body, err := readBodyLimited(resp.Body, maxResponseBytes)
+	if err != nil {
+		return nil, fmt.Errorf("read records response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("records api status %d: %s", resp.StatusCode, strings.TrimSpace(string(body)))
+	}
 	var recordsResp cfRecordsResponse
 	if err := json.Unmarshal(body, &recordsResp); err != nil {
 		return nil, err
@@ -229,6 +268,36 @@ func (p *CloudflareProvider) listRecords(ctx context.Context, zoneID, domain str
 		return nil, fmt.Errorf("records api error: %s", formatCFErrors(recordsResp.Errors))
 	}
 	return recordsResp.Result, nil
+}
+
+func (p *CloudflareProvider) doMutation(ctx context.Context, method, reqURL string, payload []byte, action string) error {
+	httpReq, err := http.NewRequestWithContext(ctx, method, reqURL, bytes.NewReader(payload))
+	if err != nil {
+		return err
+	}
+	p.setHeaders(httpReq)
+
+	resp, err := p.httpClient.Do(httpReq)
+	if err != nil {
+		return sanitizeURLError(err)
+	}
+	defer drainAndClose(resp.Body)
+
+	body, err := readBodyLimited(resp.Body, maxResponseBytes)
+	if err != nil {
+		return fmt.Errorf("%s read response: %w", action, err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return fmt.Errorf("%s status %d: %s", action, resp.StatusCode, strings.TrimSpace(string(body)))
+	}
+	var mutResp cfMutateResponse
+	if err := json.Unmarshal(body, &mutResp); err != nil {
+		return fmt.Errorf("%s unmarshal response: %w", action, err)
+	}
+	if !mutResp.Success {
+		return fmt.Errorf("%s api error: %s", action, formatCFErrors(mutResp.Errors))
+	}
+	return nil
 }
 
 func (p *CloudflareProvider) syncRecord(
@@ -244,58 +313,33 @@ func (p *CloudflareProvider) syncRecord(
 		}
 	}
 
-	payload := map[string]interface{}{
+	payload := map[string]any{
 		"type":    recordType,
 		"name":    domain,
 		"content": targetIP,
 		"proxied": p.cfg.Proxied,
 		"ttl":     1, // 1 = Auto
 	}
-	payloadBytes, _ := json.Marshal(payload)
+	payloadBytes, err := json.Marshal(payload)
+	if err != nil {
+		return false, "", err
+	}
 
 	if found != nil {
 		if strings.TrimSpace(found.Content) == strings.TrimSpace(targetIP) && found.Proxied == p.cfg.Proxied {
 			return false, "", nil
 		}
 
-		// Update existing record
 		reqURL := fmt.Sprintf("%s/zones/%s/dns_records/%s", p.baseURL, zoneID, found.ID)
-		httpReq, err := http.NewRequestWithContext(ctx, http.MethodPatch, reqURL, bytes.NewReader(payloadBytes))
-		if err != nil {
+		if err := p.doMutation(ctx, http.MethodPatch, reqURL, payloadBytes, "update record"); err != nil {
 			return false, "", err
-		}
-		p.setHeaders(httpReq)
-
-		resp, err := p.httpClient.Do(httpReq)
-		if err != nil {
-			return false, "", err
-		}
-		defer resp.Body.Close()
-
-		if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-			b, _ := io.ReadAll(resp.Body)
-			return false, "", fmt.Errorf("update record status %d: %s", resp.StatusCode, string(b))
 		}
 		return true, fmt.Sprintf("%s (%s -> %s)", domain, recordType, targetIP), nil
 	}
 
-	// Create new record
 	reqURL := fmt.Sprintf("%s/zones/%s/dns_records", p.baseURL, zoneID)
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, reqURL, bytes.NewReader(payloadBytes))
-	if err != nil {
+	if err := p.doMutation(ctx, http.MethodPost, reqURL, payloadBytes, "create record"); err != nil {
 		return false, "", err
-	}
-	p.setHeaders(httpReq)
-
-	resp, err := p.httpClient.Do(httpReq)
-	if err != nil {
-		return false, "", err
-	}
-	defer resp.Body.Close()
-
-	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
-		b, _ := io.ReadAll(resp.Body)
-		return false, "", fmt.Errorf("create record status %d: %s", resp.StatusCode, string(b))
 	}
 	return true, fmt.Sprintf("created %s (%s -> %s)", domain, recordType, targetIP), nil
 }

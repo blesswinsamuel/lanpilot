@@ -100,7 +100,9 @@ func (d *StandardDetector) DetectIPs(ctx context.Context, checkIPv4, checkIPv6 b
 		}
 	}
 
-	if (checkIPv4 && pair.IPv4 == "") && (checkIPv6 && pair.IPv6 == "") {
+	wantAny := checkIPv4 || checkIPv6
+	gotAny := (checkIPv4 && pair.IPv4 != "") || (checkIPv6 && pair.IPv6 != "")
+	if wantAny && !gotAny {
 		return pair, fmt.Errorf("failed to detect WAN IP: %s", strings.Join(errs, "; "))
 	}
 

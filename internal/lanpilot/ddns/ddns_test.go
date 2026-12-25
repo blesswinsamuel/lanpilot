@@ -339,3 +339,108 @@ func TestManager_DeduplicationAndForce(t *testing.T) {
 		t.Errorf("expected at least 3 history items, got %d", len(status.History))
 	}
 }
+
+func TestDetector_SingleStackFailure(t *testing.T) {
+	tsFail := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		http.Error(w, "boom", http.StatusInternalServerError)
+	}))
+	defer tsFail.Close()
+
+	d := NewDetector(DetectorConfig{IPv4Endpoints: []string{tsFail.URL}})
+	if _, err := d.DetectIPs(context.Background(), true, false); err == nil {
+		t.Fatal("expected error when IPv4-only detection fails")
+	}
+	if _, err := d.DetectIPs(context.Background(), false, true); err == nil {
+		t.Fatal("expected error when IPv6-only detection fails")
+	}
+}
+
+func TestProviders_CredentialRedactionAndValidation(t *testing.T) {
+	// DuckDNS redacts token query param on transport error & strips trailing dot before .duckdns.org
+	var gotURL string
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		gotURL = r.URL.String()
+		_, _ = w.Write([]byte("OK"))
+	}))
+	defer ts.Close()
+
+	duck, err := NewDuckDNSProvider(DuckDNSConfig{Token: "top-secret-tok", BaseURL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := duck.Update(context.Background(), UpdateRequest{Domains: []string{"myhost.duckdns.org."}, IPv4: "198.51.100.1"}); err != nil {
+		t.Fatalf("duckdns trailing dot update failed: %v", err)
+	}
+	if !strings.Contains(gotURL, "domains=myhost&") && !strings.Contains(gotURL, "domains=myhost") || strings.Contains(gotURL, "duckdns.org") {
+		t.Errorf("expected stripped subdomain 'myhost', got URL %s", gotURL)
+	}
+
+	duckDead, _ := NewDuckDNSProvider(DuckDNSConfig{Token: "top-secret-tok", BaseURL: "http://127.0.0.1:1/update"})
+	_, err = duckDead.Update(context.Background(), UpdateRequest{Domains: []string{"myhost"}, IPv4: "198.51.100.1"})
+	if err == nil || strings.Contains(err.Error(), "top-secret-tok") {
+		t.Fatalf("expected error without leaked token, got: %v", err)
+	}
+
+	// Generic provider validation + redaction
+	if _, err := NewGenericProvider(GenericConfig{URLTemplate: "file:///etc/passwd"}); err == nil {
+		t.Error("expected error for non-http scheme")
+	}
+	if _, err := NewGenericProvider(GenericConfig{URLTemplate: "https://example.com", HTTPMethod: "DELETE"}); err == nil {
+		t.Error("expected error for unsupported HTTP method")
+	}
+	genDead, err := NewGenericProvider(GenericConfig{URLTemplate: "http://admin:superpass@127.0.0.1:1/update?token=abc123"})
+	if err != nil {
+		t.Fatal(err)
+	}
+	_, err = genDead.Update(context.Background(), UpdateRequest{Domains: []string{"a.example.com"}, IPv4: "198.51.100.1"})
+	if err == nil || strings.Contains(err.Error(), "superpass") || strings.Contains(err.Error(), "abc123") {
+		t.Fatalf("expected redacted generic error, got: %v", err)
+	}
+}
+
+func TestCloudflareProvider_MultiZoneAndErrors(t *testing.T) {
+	ts := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch {
+		case r.Method == http.MethodGet && r.URL.Path == "/zones":
+			_ = json.NewEncoder(w).Encode(cfZonesResponse{
+				Success: true,
+				Result: []cfZone{
+					{ID: "z1", Name: "one.example"},
+					{ID: "z2", Name: "two.example"},
+				},
+				ResultInfo: cfResultInfo{Page: 1, TotalPages: 1},
+			})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/z1/dns_records":
+			_ = json.NewEncoder(w).Encode(cfRecordsResponse{Success: true, Result: []cfRecord{
+				{ID: "r1", Type: "A", Name: "a.one.example", Content: "198.51.100.1"},
+			}})
+		case r.Method == http.MethodGet && r.URL.Path == "/zones/z2/dns_records":
+			_ = json.NewEncoder(w).Encode(cfRecordsResponse{Success: true, Result: []cfRecord{
+				{ID: "r2", Type: "A", Name: "b.two.example", Content: "198.51.100.1"},
+			}})
+		default:
+			http.Error(w, "upstream error", http.StatusBadGateway)
+		}
+	}))
+	defer ts.Close()
+
+	cf, err := NewCloudflareProvider(CloudflareConfig{APIToken: "tok", BaseURL: ts.URL})
+	if err != nil {
+		t.Fatal(err)
+	}
+	res, err := cf.Update(context.Background(), UpdateRequest{
+		Domains: []string{"a.one.example", "b.two.example"},
+		IPv4:    "198.51.100.1",
+	})
+	if err != nil || !res.Success {
+		t.Fatalf("expected multi-zone no-op success, got res=%+v err=%v", res, err)
+	}
+
+	_, err = cf.Update(context.Background(), UpdateRequest{
+		Domains: []string{"a.one.example"},
+		IPv4:    "198.51.100.2",
+	})
+	if err == nil || !strings.Contains(err.Error(), "502") {
+		t.Fatalf("expected 502 error on failed mutation, got: %v", err)
+	}
+}

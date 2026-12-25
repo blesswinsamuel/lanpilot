@@ -3,7 +3,6 @@ package ddns
 import (
 	"context"
 	"fmt"
-	"io"
 	"net/http"
 	"net/url"
 	"strings"
@@ -53,8 +52,8 @@ func (p *DuckDNSProvider) Update(ctx context.Context, req UpdateRequest) (*Updat
 	var subdomains []string
 	for _, d := range req.Domains {
 		d = strings.TrimSpace(strings.ToLower(d))
-		d = strings.TrimSuffix(d, ".duckdns.org")
 		d = strings.TrimSuffix(d, ".")
+		d = strings.TrimSuffix(d, ".duckdns.org")
 		if d != "" {
 			subdomains = append(subdomains, d)
 		}
@@ -82,13 +81,16 @@ func (p *DuckDNSProvider) Update(ctx context.Context, req UpdateRequest) (*Updat
 
 	resp, err := p.httpClient.Do(httpReq)
 	if err != nil {
-		return nil, fmt.Errorf("duckdns request failed: %w", err)
+		return nil, fmt.Errorf("duckdns request failed: %w", sanitizeURLError(err))
 	}
-	defer resp.Body.Close()
+	defer drainAndClose(resp.Body)
 
-	body, err := io.ReadAll(io.LimitReader(resp.Body, 1024))
+	body, err := readBodyLimited(resp.Body, 1024)
 	if err != nil {
 		return nil, fmt.Errorf("read duckdns response: %w", err)
+	}
+	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
+		return nil, fmt.Errorf("duckdns returned status %d: %q", resp.StatusCode, strings.TrimSpace(string(body)))
 	}
 
 	respStr := strings.TrimSpace(string(body))

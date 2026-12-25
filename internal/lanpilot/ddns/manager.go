@@ -93,8 +93,11 @@ func (m *Manager) Start(ctx context.Context) {
 	log.Printf("Starting DDNS background worker (provider: %s, domains: %v, interval: %v)",
 		providerName, m.cfg.Domains, m.cfg.Interval)
 
+	var wg sync.WaitGroup
 	// Run initial sync after a short startup delay to let networking initialize
+	wg.Add(1)
 	go func() {
+		defer wg.Done()
 		select {
 		case <-ctx.Done():
 			return
@@ -112,6 +115,7 @@ func (m *Manager) Start(ctx context.Context) {
 		select {
 		case <-ctx.Done():
 			log.Printf("Stopping DDNS background worker")
+			wg.Wait()
 			return
 		case <-ticker.C:
 			if _, err := m.Sync(ctx, false); err != nil {
@@ -143,13 +147,17 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 	// 1. Detect WAN IPs
 	pair, err := m.cfg.Detector.DetectIPs(ctx, m.cfg.CheckIPv4, m.cfg.CheckIPv6)
 	if err != nil {
-		m.recordFailure("detection_error", err.Error())
+		m.recordFailure(err.Error())
 		return nil, fmt.Errorf("detect WAN IPs: %w", err)
 	}
 
 	m.stateMu.Lock()
-	m.currentIPv4 = pair.IPv4
-	m.currentIPv6 = pair.IPv6
+	if pair.IPv4 != "" {
+		m.currentIPv4 = pair.IPv4
+	}
+	if pair.IPv6 != "" {
+		m.currentIPv6 = pair.IPv6
+	}
 	lastV4 := m.lastSyncedIPv4
 	lastV6 := m.lastSyncedIPv6
 	prevStatus := m.lastSyncStatus
@@ -168,7 +176,6 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 	if !ipChanged && !force && prevStatus == "success" {
 		msg := fmt.Sprintf("IP unchanged (IPv4: %s, IPv6: %s), skipping DNS update", pair.IPv4, pair.IPv6)
 		m.stateMu.Lock()
-		m.lastSyncTime = time.Now()
 		m.lastSyncMessage = msg
 		m.stateMu.Unlock()
 		return &UpdateResult{
@@ -193,28 +200,34 @@ func (m *Manager) Sync(ctx context.Context, force bool) (*UpdateResult, error) {
 	now := time.Now()
 
 	if err != nil {
-		m.recordFailure(pair.IPv4, err.Error())
+		m.recordFailure(err.Error())
 		return nil, err
 	}
 
 	// 4. Record Success
 	m.stateMu.Lock()
-	m.lastSyncedIPv4 = pair.IPv4
-	m.lastSyncedIPv6 = pair.IPv6
+	if pair.IPv4 != "" {
+		m.lastSyncedIPv4 = pair.IPv4
+	}
+	if pair.IPv6 != "" {
+		m.lastSyncedIPv6 = pair.IPv6
+	}
 	m.lastSyncTime = now
 	m.lastSyncStatus = "success"
 	m.lastSyncMessage = res.Message
 	m.stateMu.Unlock()
 
 	if m.cfg.Store != nil {
-		_, _ = m.cfg.Store.RecordDDNSEvent(now, m.cfg.Provider.Name(), pair.IPv4, pair.IPv6, "success", res.Message)
+		if _, err := m.cfg.Store.RecordDDNSEvent(now, m.cfg.Provider.Name(), pair.IPv4, pair.IPv6, "success", res.Message); err != nil {
+			log.Printf("warn: failed to persist DDNS success event: %v", err)
+		}
 	}
 
 	log.Printf("DDNS sync successful: %s", res.Message)
 	return res, nil
 }
 
-func (m *Manager) recordFailure(detectedIP, errMsg string) {
+func (m *Manager) recordFailure(errMsg string) {
 	now := time.Now()
 	m.stateMu.Lock()
 	m.lastSyncTime = now
@@ -230,7 +243,9 @@ func (m *Manager) recordFailure(detectedIP, errMsg string) {
 	}
 
 	if m.cfg.Store != nil {
-		_, _ = m.cfg.Store.RecordDDNSEvent(now, providerName, v4, v6, "failure", errMsg)
+		if _, err := m.cfg.Store.RecordDDNSEvent(now, providerName, v4, v6, "failure", errMsg); err != nil {
+			log.Printf("warn: failed to persist DDNS failure event: %v", err)
+		}
 	}
 	log.Printf("DDNS sync failed: %s", errMsg)
 }
