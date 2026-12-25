@@ -286,7 +286,7 @@ export function DevicesPage() {
                       const isOnline = d.status === 'active' || d.status === 'static'
                       const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
                       return (
-                        <TableRow key={d.macAddr || d.ipAddr}>
+                        <TableRow key={`${d.macAddr}-${d.ipAddr}`}>
                           <TableCell className="pl-4">
                             <Link
                               to={`/devices/${encodeURIComponent(d.ipAddr)}`}
@@ -388,7 +388,7 @@ export function DevicesPage() {
                   const isOnline = d.status === 'active' || d.status === 'static'
                   const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
                   return (
-                    <div key={d.macAddr || d.ipAddr} className="space-y-2.5 px-3.5 py-3">
+                    <div key={`${d.macAddr}-${d.ipAddr}`} className="space-y-2.5 px-3.5 py-3">
                       <div className="flex items-start justify-between gap-2.5">
                         <Link
                           to={`/devices/${encodeURIComponent(d.ipAddr)}`}
