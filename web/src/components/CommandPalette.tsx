@@ -1,4 +1,4 @@
-import { useEffect } from 'react'
+import { useEffect, useMemo, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import { useTheme } from 'next-themes'
 import {
@@ -60,6 +60,22 @@ export function CommandPalette({
 }: CommandPaletteProps) {
   const navigate = useNavigate()
   const { resolvedTheme, setTheme } = useTheme()
+  const [query, setQuery] = useState('')
+
+  useEffect(() => {
+    if (!open) setQuery('')
+  }, [open])
+
+  const filteredDevices = useMemo(() => {
+    const q = query.trim().toLowerCase()
+    const matches = q
+      ? devices.filter((d) => {
+          const hay = `${d.hostname} ${d.configName} ${d.ipAddr} ${d.macAddr} ${d.vendor} ${d.vlan}`.toLowerCase()
+          return hay.includes(q)
+        })
+      : devices
+    return matches.slice(0, 60)
+  }, [devices, query])
 
   useEffect(() => {
     const onKeyDown = (e: KeyboardEvent) => {
@@ -85,7 +101,11 @@ export function CommandPalette({
       description="Jump to pages, devices, or router actions"
     >
       <Command>
-        <CommandInput placeholder="Jump to a page, device, IP, or action…" />
+        <CommandInput
+          placeholder="Jump to a page, device, IP, or action…"
+          value={query}
+          onValueChange={setQuery}
+        />
         <CommandList className="max-h-[65vh]">
           <CommandEmpty>No matching pages or devices.</CommandEmpty>
 
@@ -141,7 +161,7 @@ export function CommandPalette({
             <>
               <CommandSeparator />
               <CommandGroup heading={`Devices (${devices.length})`}>
-                {devices.slice(0, 60).map((d) => {
+                {filteredDevices.map((d) => {
                   const { icon: Icon } = getDeviceCategory(d.hostname, d.vendor)
                   const label = d.hostname || d.configName || d.vendor || d.ipAddr
                   return (

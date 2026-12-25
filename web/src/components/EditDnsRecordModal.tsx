@@ -15,6 +15,7 @@ import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { rpcClient } from '@/lib/client'
+import { errorMessage } from '@/lib/helpers'
 import type { ConfigDnsRecord } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 interface EditDnsRecordModalProps {
@@ -71,6 +72,7 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
         .filter(Boolean)
 
       await rpcClient.upsertConfigDnsRecord({
+        originalName: record?.name || '',
         record: {
           $typeName: 'lanpilot.v1.ConfigDnsRecord',
           name: name.trim().toLowerCase(),
@@ -81,8 +83,8 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
       toast.success(`Saved DNS record "${name.trim().toLowerCase()}"`)
       onSaved()
       onClose()
-    } catch (err: any) {
-      setError(err?.message || 'Failed to save DNS record')
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to save DNS record'))
     } finally {
       setIsSaving(false)
     }
@@ -97,8 +99,8 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
       setConfirmOpen(false)
       onSaved()
       onClose()
-    } catch (err: any) {
-      setError(err?.message || 'Failed to delete DNS record')
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to delete DNS record'))
       setConfirmOpen(false)
     } finally {
       setIsDeleting(false)
@@ -107,7 +109,7 @@ export function EditDnsRecordModal({ isOpen, onClose, record, onSaved }: EditDns
 
   return (
     <>
-      <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+      <Dialog open={isOpen} onOpenChange={(open) => !open && !isSaving && !isDeleting && onClose()}>
         <DialogContent className="sm:max-w-md">
           <DialogHeader>
             <DialogTitle>{isEditing ? 'Edit DNS Record' : 'Add DNS Record'}</DialogTitle>

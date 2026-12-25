@@ -16,6 +16,7 @@ import { Label } from '@/components/ui/label'
 import { Badge } from '@/components/ui/badge'
 import { ConfirmDialog } from '@/components/ConfirmDialog'
 import { rpcClient } from '@/lib/client'
+import { errorMessage } from '@/lib/helpers'
 import type { Device } from '@/gen/lanpilot/v1/lanpilot_pb'
 
 interface EditDeviceModalProps {
@@ -103,6 +104,7 @@ export function EditDeviceModal({ isOpen, onClose, device, onSaved }: EditDevice
         .filter(Boolean)
 
       await rpcClient.upsertConfigDevice({
+        originalId: device?.configId || '',
         device: {
           $typeName: 'lanpilot.v1.ConfigDevice',
           id: deviceId,
@@ -117,8 +119,8 @@ export function EditDeviceModal({ isOpen, onClose, device, onSaved }: EditDevice
       toast.success(`Saved reservation for ${name.trim() || ip.trim() || mac.trim()}`)
       onSaved()
       onClose()
-    } catch (err: any) {
-      setError(err?.message || 'Failed to save device reservation')
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to save device reservation'))
     } finally {
       setIsSaving(false)
     }
@@ -133,8 +135,8 @@ export function EditDeviceModal({ isOpen, onClose, device, onSaved }: EditDevice
       setConfirmOpen(false)
       onSaved()
       onClose()
-    } catch (err: any) {
-      setError(err?.message || 'Failed to delete device reservation')
+    } catch (err) {
+      setError(errorMessage(err, 'Failed to delete device reservation'))
       setConfirmOpen(false)
     } finally {
       setIsDeleting(false)
@@ -143,7 +145,7 @@ export function EditDeviceModal({ isOpen, onClose, device, onSaved }: EditDevice
 
   return (
     <>
-      <Dialog open={isOpen} onOpenChange={(open) => !open && onClose()}>
+      <Dialog open={isOpen} onOpenChange={(open) => !open && !isSaving && !isDeleting && onClose()}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-lg">
           <DialogHeader>
             <DialogTitle>

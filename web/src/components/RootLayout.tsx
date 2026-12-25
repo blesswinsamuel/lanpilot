@@ -1,5 +1,6 @@
-import { useEffect, useState, useCallback, useMemo } from 'react'
+import { Suspense, useEffect, useState, useCallback, useMemo } from 'react'
 import { Outlet, NavLink, useOutletContext, useSearchParams, useLocation } from 'react-router-dom'
+import { useQueryClient } from '@tanstack/react-query'
 import { toast } from 'sonner'
 import {
   Activity,
@@ -16,15 +17,27 @@ import { Alert, AlertDescription, AlertTitle } from '@/components/ui/alert'
 import { Separator } from '@/components/ui/separator'
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from '@/components/ui/select'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
+import { Skeleton } from '@/components/ui/skeleton'
 import { Kbd } from '@/components/ui/kbd'
 import { SidebarInset, SidebarProvider, SidebarTrigger, useSidebar } from '@/components/ui/sidebar'
 import { AppSidebar } from '@/components/AppSidebar'
 import { CommandPalette } from '@/components/CommandPalette'
 import { StatusBadge } from '@/components/StatusBadge'
 import { LoginPage } from '@/components/LoginPage'
+import { ErrorBoundary } from '@/components/ErrorBoundary'
 import { rpcClient, setOnUnauthenticated } from '@/lib/client'
+import { errorMessage, isDeviceOnline, isReloadStatusError, wanStatusMeta } from '@/lib/helpers'
 import { cn } from '@/lib/utils'
-import { type Period, isPeriod, getPeriodRange, PERIODS } from '@/lib/period'
+import { type Period, isPeriod, PERIODS } from '@/lib/period'
+import {
+  queryKeys,
+  useAuthStatusQuery,
+  useDDNSQuery,
+  useDevicesQuery,
+  useInternetHealthQuery,
+  useOverviewQuery,
+  useSystemHealthQuery,
+} from '@/hooks/use-router-queries'
 import type {
   GetOverviewResponse,
   Device,
@@ -40,13 +53,12 @@ export interface RootOutletContext {
   ddns: GetDDNSStatusResponse | null
   systemHealth: GetSystemHealthResponse | null
   isLive: boolean
+  isLoading: boolean
   isRefreshing: boolean
   error: string | null
   fetchAllData: () => Promise<void>
   period: Period
   setPeriod: (period: Period) => void
-  fromUnix: number
-  toUnix: number
 }
 
 export function useRootOutletContext() {
@@ -78,7 +90,10 @@ function MobileBottomNav({ unknownCount }: { unknownCount: number }) {
   ]
 
   return (
-    <nav className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:hidden pb-[env(safe-area-inset-bottom)]">
+    <nav
+      aria-label="Primary"
+      className="fixed inset-x-0 bottom-0 z-40 border-t bg-background/95 backdrop-blur supports-[backdrop-filter]:bg-background/80 md:hidden pb-[env(safe-area-inset-bottom)]"
+    >
       <div className="grid h-14 grid-cols-5">
         {items.map((item) => {
           const Icon = item.icon
@@ -108,6 +123,7 @@ function MobileBottomNav({ unknownCount }: { unknownCount: number }) {
         <button
           type="button"
           onClick={() => setOpenMobile(true)}
+          aria-label="Open navigation menu"
           className="flex flex-col items-center justify-center gap-0.5 text-[10px] font-medium text-muted-foreground transition-colors active:text-foreground"
         >
           <Menu className="size-4.5" />
@@ -119,15 +135,15 @@ function MobileBottomNav({ unknownCount }: { unknownCount: number }) {
 }
 
 export function RootLayout() {
-  const [authChecked, setAuthChecked] = useState(false)
-  const [authEnabled, setAuthEnabled] = useState(false)
-  const [authenticated, setAuthenticated] = useState(false)
+  const qc = useQueryClient()
   const [cmdOpen, setCmdOpen] = useState(false)
+  const [forcedLoggedOut, setForcedLoggedOut] = useState(false)
+  const [isRefreshing, setIsRefreshing] = useState(false)
 
   const { pathname } = useLocation()
   const [searchParams, setSearchParams] = useSearchParams()
   const periodParam = searchParams.get('period')
-  const period: Period = periodParam === '24h' ? '1d' : isPeriod(periodParam) ? periodParam : '1d'
+  const period: Period = isPeriod(periodParam) ? periodParam : '1d'
 
   const handlePeriodChange = useCallback(
     (newPeriod: Period) => {
@@ -143,71 +159,52 @@ export function RootLayout() {
     [setSearchParams]
   )
 
-  const [overview, setOverview] = useState<GetOverviewResponse | null>(null)
-  const [devices, setDevices] = useState<Device[]>([])
-  const [health, setHealth] = useState<GetInternetHealthResponse | null>(null)
-  const [ddns, setDdns] = useState<GetDDNSStatusResponse | null>(null)
-  const [systemHealth, setSystemHealth] = useState<GetSystemHealthResponse | null>(null)
-  const [isRefreshing, setIsRefreshing] = useState(false)
-  const [error, setError] = useState<string | null>(null)
-
-  const checkAuth = useCallback(async () => {
-    try {
-      const st = await rpcClient.getAuthStatus({})
-      setAuthEnabled(st.authEnabled)
-      setAuthenticated(st.authenticated)
-    } catch {
-      setAuthenticated(true)
-    } finally {
-      setAuthChecked(true)
-    }
-  }, [])
+  const authQuery = useAuthStatusQuery()
+  const authEnabled = forcedLoggedOut ? true : (authQuery.data?.authEnabled ?? false)
+  const authenticated = forcedLoggedOut ? false : (authQuery.data?.authenticated ?? false)
+  const canPoll = authQuery.isSuccess && authenticated
 
   useEffect(() => {
     setOnUnauthenticated(() => {
-      setAuthEnabled(true)
-      setAuthenticated(false)
+      setForcedLoggedOut(true)
     })
-    checkAuth()
     return () => setOnUnauthenticated(null)
-  }, [checkAuth])
+  }, [])
 
-  const fetchAllData = useCallback(
-    async (isManual = false) => {
-      if (!authenticated) return
-      if (isManual) setIsRefreshing(true)
-      try {
-        const { fromUnix: from, toUnix: to } = getPeriodRange(period)
-        const [ov, dev, hl, ddnsRes, sysRes] = await Promise.all([
-          rpcClient.getOverview({ fromUnix: BigInt(from), toUnix: BigInt(to) }),
-          rpcClient.listDevices({ fromUnix: BigInt(from), toUnix: BigInt(to) }),
-          rpcClient.getInternetHealth({}),
-          rpcClient.getDDNSStatus({}).catch(() => null),
-          rpcClient.getSystemHealth({}).catch(() => null),
-        ])
-        setOverview(ov)
-        setDevices(dev.devices || [])
-        setHealth(hl)
-        if (ddnsRes) setDdns(ddnsRes)
-        if (sysRes) setSystemHealth(sysRes)
-        setError(null)
-      } catch (err: any) {
-        setError(err?.message || 'Failed to connect to lanpilot service')
-      } finally {
-        if (isManual) setIsRefreshing(false)
-      }
-    },
-    [period, authenticated]
-  )
+  const onHealthRoute = pathname === '/health'
+  const onDdnsRoute = pathname === '/ddns'
 
-  useEffect(() => {
-    if (!authChecked || !authenticated) return
-    fetchAllData(false)
-    const interval = setInterval(() => fetchAllData(false), 15000)
-    return () => clearInterval(interval)
-  }, [authChecked, authenticated, fetchAllData])
+  // Core queries: scoped cleanly so individual endpoint errors do not mask each other.
+  const overviewQuery = useOverviewQuery(period, canPoll)
+  const devicesQuery = useDevicesQuery(period, canPoll)
+  const healthQuery = useInternetHealthQuery(canPoll && (onHealthRoute || pathname === '/overview'))
+  const ddnsQuery = useDDNSQuery(canPoll && (onDdnsRoute || pathname === '/overview'))
+  const systemHealthQuery = useSystemHealthQuery(canPoll)
 
-  const handleManualRefresh = useCallback(() => fetchAllData(true), [fetchAllData])
+  const overview = overviewQuery.data ?? null
+  const devices = devicesQuery.data ?? []
+  const health = healthQuery.data ?? null
+  const ddns = ddnsQuery.data ?? null
+  const systemHealth = systemHealthQuery.data ?? null
+
+  const error = overviewQuery.error
+    ? errorMessage(overviewQuery.error, 'Failed to connect to lanpilot service')
+    : devicesQuery.error
+    ? errorMessage(devicesQuery.error, 'Failed to load devices')
+    : null
+
+  const fetchAllData = useCallback(async () => {
+    await qc.invalidateQueries()
+  }, [qc])
+
+  const handleManualRefresh = useCallback(async () => {
+    setIsRefreshing(true)
+    try {
+      await qc.invalidateQueries()
+    } finally {
+      setIsRefreshing(false)
+    }
+  }, [qc])
 
   const handleReloadConfig = useCallback(async () => {
     const id = toast.loading('Validating and reloading config…')
@@ -218,52 +215,36 @@ export function RootLayout() {
       } else {
         toast.error(res.errorMessage || 'Reload reported errors', { id })
       }
-      await fetchAllData(false)
-    } catch (err: any) {
-      toast.error(err?.message || 'Reload failed', { id })
+      await qc.invalidateQueries({ queryKey: queryKeys.systemHealth })
+      await qc.invalidateQueries({ queryKey: queryKeys.nftablesSets })
+    } catch (err) {
+      toast.error(errorMessage(err, 'Reload failed'), { id })
     }
-  }, [fetchAllData])
+  }, [qc])
 
   const handleLogout = async () => {
     try {
       await rpcClient.logout({})
     } finally {
-      setAuthenticated(false)
+      setForcedLoggedOut(true)
+      qc.clear()
     }
   }
 
-  const { fromUnix, toUnix } = useMemo(() => getPeriodRange(period), [period])
   const isConnected = !error && !!overview
 
   const unknownCount = useMemo(
-    () => devices.filter((d) => !d.isConfigured && (d.status === 'active' || d.status === 'static')).length,
+    () => devices.filter((d) => !d.isConfigured && isDeviceOnline(d)).length,
     [devices]
   )
 
-  const reloadHasError = Boolean(
-    systemHealth?.reloadStatus &&
-      (!systemHealth.reloadStatus.dnsmasqOk ||
-        !systemHealth.reloadStatus.nftablesOk ||
-        systemHealth.reloadStatus.configError)
-  )
+  const reloadHasError = isReloadStatusError(systemHealth?.reloadStatus)
 
   const currentSectionTitle = pathname.startsWith('/devices/')
     ? 'Device Detail'
     : ROUTE_TITLES[pathname] || 'LAN Pilot'
 
-  const wanTone =
-    overview?.internetStatus === 'down'
-      ? 'err'
-      : overview?.internetStatus === 'degraded'
-      ? 'warn'
-      : 'ok'
-
-  const wanLabel =
-    overview?.internetStatus === 'down'
-      ? 'WAN Down'
-      : overview?.internetStatus === 'degraded'
-      ? 'WAN Degraded'
-      : 'WAN Online'
+  const wan = wanStatusMeta(overview?.internetStatus)
 
   const outletContext: RootOutletContext = useMemo(
     () => ({
@@ -273,13 +254,12 @@ export function RootLayout() {
       ddns,
       systemHealth,
       isLive: isConnected,
+      isLoading: overviewQuery.isLoading || devicesQuery.isLoading,
       isRefreshing,
       error,
-      fetchAllData: handleManualRefresh,
+      fetchAllData,
       period,
       setPeriod: handlePeriodChange,
-      fromUnix,
-      toUnix,
     }),
     [
       overview,
@@ -288,17 +268,17 @@ export function RootLayout() {
       ddns,
       systemHealth,
       isConnected,
+      overviewQuery.isLoading,
+      devicesQuery.isLoading,
       isRefreshing,
       error,
-      handleManualRefresh,
+      fetchAllData,
       period,
       handlePeriodChange,
-      fromUnix,
-      toUnix,
     ]
   )
 
-  if (!authChecked) {
+  if (authQuery.isLoading) {
     return (
       <div className="flex min-h-screen items-center justify-center bg-background text-sm text-muted-foreground">
         Connecting to LAN Pilot…
@@ -306,8 +286,34 @@ export function RootLayout() {
     )
   }
 
+  if (authQuery.isError && !forcedLoggedOut) {
+    return (
+      <div className="flex min-h-screen items-center justify-center bg-background p-6">
+        <div className="w-full max-w-md space-y-3">
+          <Alert variant="destructive">
+            <AlertTriangle className="size-4" />
+            <AlertTitle>Unable to reach LAN Pilot</AlertTitle>
+            <AlertDescription className="space-y-3">
+              <p className="text-xs">{errorMessage(authQuery.error, 'Network error while checking session.')}</p>
+              <Button variant="outline" size="sm" onClick={() => authQuery.refetch()}>
+                Retry
+              </Button>
+            </AlertDescription>
+          </Alert>
+        </div>
+      </div>
+    )
+  }
+
   if (authEnabled && !authenticated) {
-    return <LoginPage onSuccess={() => setAuthenticated(true)} />
+    return (
+      <LoginPage
+        onSuccess={() => {
+          setForcedLoggedOut(false)
+          qc.invalidateQueries({ queryKey: queryKeys.authStatus })
+        }}
+      />
+    )
   }
 
   return (
@@ -329,13 +335,13 @@ export function RootLayout() {
       <SidebarInset className="min-w-0">
         <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b bg-background/95 px-3 backdrop-blur supports-[backdrop-filter]:bg-background/80 sm:px-5">
           <div className="flex min-w-0 items-center gap-2">
-            <SidebarTrigger className="shrink-0" />
+            <SidebarTrigger className="shrink-0" aria-label="Toggle sidebar" />
             <Separator orientation="vertical" className="mr-1 h-4" />
             <span className="truncate text-sm font-medium md:hidden">{currentSectionTitle}</span>
             <StatusBadge
-              tone={wanTone}
-              label={wanLabel}
-              pulse={wanTone === 'ok'}
+              tone={wan.tone}
+              label={wan.label}
+              pulse={wan.tone === 'ok'}
               className="hidden sm:inline-flex"
             />
             {reloadHasError && (
@@ -346,11 +352,11 @@ export function RootLayout() {
           </div>
 
           <div className="flex items-center gap-1.5 sm:gap-2">
-            {/* Command Palette trigger */}
             <Button
               variant="outline"
               size="sm"
               onClick={() => setCmdOpen(true)}
+              aria-label="Open quick jump palette"
               className="h-8 gap-2 text-muted-foreground sm:w-44 sm:justify-between lg:w-56"
             >
               <span className="flex items-center gap-1.5">
@@ -360,9 +366,8 @@ export function RootLayout() {
               <Kbd className="hidden sm:inline-flex">⌘K</Kbd>
             </Button>
 
-            {/* Period selector: Select on mobile, ToggleGroup on md+ */}
             <Select value={period} onValueChange={(v) => handlePeriodChange(v as Period)}>
-              <SelectTrigger size="sm" className="h-8 w-[68px] font-mono text-xs md:hidden">
+              <SelectTrigger size="sm" aria-label="Time period" className="h-8 w-[68px] font-mono text-xs md:hidden">
                 <SelectValue />
               </SelectTrigger>
               <SelectContent align="end">
@@ -381,6 +386,7 @@ export function RootLayout() {
               spacing={0}
               value={period}
               onValueChange={(v) => v && handlePeriodChange(v as Period)}
+              aria-label="Time period"
               className="hidden md:inline-flex"
             >
               {PERIODS.map((p) => (
@@ -396,6 +402,7 @@ export function RootLayout() {
               className="size-8 shrink-0"
               onClick={handleManualRefresh}
               disabled={isRefreshing}
+              aria-label="Refresh data"
               title="Refresh"
             >
               <RefreshCw className={cn('size-3.5', isRefreshing && 'animate-spin')} />
@@ -407,7 +414,7 @@ export function RootLayout() {
           {error && (
             <Alert variant="destructive">
               <AlertTriangle className="size-4" />
-              <AlertTitle>Connection lost</AlertTitle>
+              <AlertTitle>Connection issue</AlertTitle>
               <AlertDescription className="flex flex-wrap items-center justify-between gap-2">
                 <span>{error}</span>
                 <Button variant="outline" size="xs" onClick={handleManualRefresh}>
@@ -438,7 +445,18 @@ export function RootLayout() {
             </Alert>
           )}
 
-          <Outlet context={outletContext} />
+          <ErrorBoundary>
+            <Suspense
+              fallback={
+                <div className="space-y-4">
+                  <Skeleton className="h-10 w-56" />
+                  <Skeleton className="h-48 w-full" />
+                </div>
+              }
+            >
+              <Outlet context={outletContext} />
+            </Suspense>
+          </ErrorBoundary>
         </main>
 
         <MobileBottomNav unknownCount={unknownCount} />

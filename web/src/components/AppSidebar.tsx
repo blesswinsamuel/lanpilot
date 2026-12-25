@@ -41,6 +41,7 @@ import {
 } from '@/components/ui/dropdown-menu'
 import { Button } from '@/components/ui/button'
 import { StatusDot } from '@/components/StatusBadge'
+import { wanStatusMeta } from '@/lib/helpers'
 import { cn } from '@/lib/utils'
 
 interface AppSidebarProps {
@@ -63,7 +64,7 @@ interface NavItem {
   icon: React.ElementType
   badge?: string
   badgeTone?: 'warn' | 'muted'
-  dotTone?: 'ok' | 'warn' | 'err'
+  dotTone?: 'ok' | 'warn' | 'err' | 'muted'
 }
 
 export function AppSidebar({
@@ -119,12 +120,7 @@ export function AppSidebar({
           to: '/health',
           label: 'Internet Health',
           icon: Activity,
-          dotTone:
-            internetStatus === 'down'
-              ? ('err' as const)
-              : internetStatus === 'degraded'
-              ? ('warn' as const)
-              : ('ok' as const),
+          dotTone: wanStatusMeta(internetStatus).tone,
         },
         { to: '/tailscale', label: 'Tailscale', icon: Waypoints },
         {
@@ -160,7 +156,7 @@ export function AppSidebar({
           <div className="grid flex-1 text-left leading-tight group-data-[collapsible=icon]:hidden">
             <span className="truncate text-sm font-semibold tracking-tight">LAN Pilot</span>
             <span className="truncate font-mono text-[10px] text-muted-foreground">
-              {interfaceName || 'lan'} · {subnetCidr || '10.100.0.0/16'}
+              {[interfaceName, subnetCidr].filter(Boolean).join(' · ') || 'Router Control Plane'}
             </span>
           </div>
         </NavLink>
@@ -233,7 +229,7 @@ export function AppSidebar({
           <div className={cn('flex items-center gap-0.5', state === 'collapsed' && 'flex-col')}>
             <DropdownMenu>
               <DropdownMenuTrigger asChild>
-                <Button variant="ghost" size="icon-sm" title="Theme">
+                <Button variant="ghost" size="icon-sm" title="Theme" aria-label="Change theme">
                   <ThemeIcon className="size-3.5" />
                 </Button>
               </DropdownMenuTrigger>
@@ -251,7 +247,7 @@ export function AppSidebar({
             </DropdownMenu>
 
             {authEnabled && (
-              <Button variant="ghost" size="icon-sm" onClick={onLogout} title="Sign out">
+              <Button variant="ghost" size="icon-sm" onClick={onLogout} title="Sign out" aria-label="Sign out">
                 <LogOut className="size-3.5" />
               </Button>
             )}
