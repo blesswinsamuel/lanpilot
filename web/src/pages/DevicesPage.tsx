@@ -16,6 +16,7 @@ import { StatusBadge } from '@/components/StatusBadge'
 import { EditDeviceModal } from '@/components/EditDeviceModal'
 import { DeviceQuickPolicy } from '@/components/DeviceQuickPolicy'
 import { useRootOutletContext } from '@/components/RootLayout'
+import { useDnsRecordsQuery } from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
 import { errorMessage, isDeviceOnline } from '@/lib/helpers'
 import { getDeviceCategory, isLocallyAdministeredMac } from '@/lib/device-icons'
@@ -28,6 +29,7 @@ const VALID_TABS: FilterTab[] = ['all', 'online', 'unknown', 'paused', 'configur
 
 export function DevicesPage() {
   const { devices, fetchAllData, period } = useRootOutletContext()
+  const dnsQuery = useDnsRecordsQuery()
   const [searchParams, setSearchParams] = useSearchParams()
   const rawTab = searchParams.get('filter') as FilterTab | null
   const tab: FilterTab = rawTab && VALID_TABS.includes(rawTab) ? rawTab : 'all'
@@ -55,6 +57,46 @@ export function DevicesPage() {
         return p
       },
       { replace: true }
+    )
+  }
+
+  const dnsByIp = useMemo(() => {
+    const map = new Map<string, { names: string[]; searchTerms: string[] }>()
+    for (const rec of dnsQuery.data ?? []) {
+      if (!rec.ip || !rec.name) continue
+      let entry = map.get(rec.ip)
+      if (!entry) {
+        entry = { names: [], searchTerms: [] }
+        map.set(rec.ip, entry)
+      }
+      if (!entry.names.includes(rec.name)) entry.names.push(rec.name)
+      entry.searchTerms.push(rec.name, ...(rec.aliases ?? []))
+    }
+    return map
+  }, [dnsQuery.data])
+
+  const getExtraDnsNames = (d: Device): string[] => {
+    const entry = dnsByIp.get(d.ipAddr)
+    if (!entry) return []
+    const existing = new Set(
+      [d.hostname, d.configName, ...(d.configHostnames ?? [])]
+        .filter(Boolean)
+        .map((s) => s.toLowerCase())
+    )
+    return entry.names.filter((name) => !existing.has(name.toLowerCase()))
+  }
+
+  const renderDeviceName = (d: Device) => {
+    const baseName = d.hostname || d.vendor || d.ipAddr
+    const extra = getExtraDnsNames(d)
+    if (extra.length === 0) return baseName
+    return (
+      <>
+        {baseName}{' '}
+        <span className="font-normal text-muted-foreground" title={extra.join(', ')}>
+          ({extra[0]}{extra.length > 1 ? ` +${extra.length - 1}` : ''})
+        </span>
+      </>
     )
   }
 
@@ -102,6 +144,7 @@ export function DevicesPage() {
           d.vendor,
           d.vlan,
           ...(d.effectiveTags || []),
+          ...(dnsByIp.get(d.ipAddr)?.searchTerms || []),
         ]
           .join(' ')
           .toLowerCase()
@@ -124,7 +167,7 @@ export function DevicesPage() {
       }
       return Number(b.lastSeenUnix || 0) - Number(a.lastSeenUnix || 0)
     })
-  }, [devices, tab, vlanFilter, search, sortBy])
+  }, [devices, tab, vlanFilter, search, sortBy, dnsByIp])
 
   const handleWake = async (d: Device) => {
     if (!d.macAddr) return
@@ -297,7 +340,7 @@ export function DevicesPage() {
                               </div>
                               <div className="min-w-0">
                                 <div className="truncate text-sm font-medium group-hover:underline">
-                                  {d.hostname || d.vendor || d.ipAddr}
+                                  {renderDeviceName(d)}
                                 </div>
                                 <div className="truncate text-[11px] text-muted-foreground">
                                   {d.vendor || (d.isConfigured ? 'Static reservation' : 'Dynamic / ARP')}
@@ -399,7 +442,7 @@ export function DevicesPage() {
                           </div>
                           <div className="min-w-0 flex-1">
                             <div className="truncate text-sm font-medium">
-                              {d.hostname || d.vendor || d.ipAddr}
+                              {renderDeviceName(d)}
                             </div>
                             <div className="truncate font-mono text-[11px] text-muted-foreground">
                               {d.ipAddr} · {d.macAddr}
