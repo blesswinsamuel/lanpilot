@@ -188,22 +188,17 @@ func TestListDevices_KnownAndUnknownWithDHCP(t *testing.T) {
 	mockDHCP := &mockDHCPReader{
 		leases: []lanpilot.DHCPLease{
 			{
-				IPAddr:        "10.100.99.153",
-				MACAddr:       "ee:41:6b:c8:f9:9d",
-				Hostname:      "iphone",
-				ClientID:      "01:ee:41:6b:c8:f9:9d",
-				ValidLifetime: 8 * time.Hour,
-				Expire:        time.Now().Add(4 * time.Hour),
-				SubnetID:      99,
-				State:         0,
+				IPAddr:   "10.100.99.153",
+				MACAddr:  "ee:41:6b:c8:f9:9d",
+				Hostname: "iphone",
+				ClientID: "01:ee:41:6b:c8:f9:9d",
+				Expire:   time.Now().Add(4 * time.Hour),
 			},
 		},
 	}
 
 	devicesYaml := filepath.Join(tmpDir, "devices.yaml")
-	netYaml := filepath.Join(tmpDir, "network.yaml")
 	_ = os.WriteFile(devicesYaml, []byte("devices:\n  - id: workstation\n    name: static-workstation\n    ip: 10.100.1.10\n    mac: aa:bb:cc:dd:ee:01\n"), 0644)
-	_ = os.WriteFile(netYaml, []byte("vlan:\n"), 0644)
 	netMgr, err := networkmgr.NewManager(networkmgr.Options{
 		DevicesPath:         devicesYaml,
 		DisableSystemReload: true,
@@ -230,8 +225,8 @@ func TestListDevices_KnownAndUnknownWithDHCP(t *testing.T) {
 	if dKnown == nil {
 		t.Fatal("missing 10.100.1.10")
 	}
-	if !dKnown.IsKnown || !dKnown.IsConfigured {
-		t.Errorf("expected 10.100.1.10 to be known and configured, got IsKnown=%v IsConfigured=%v", dKnown.IsKnown, dKnown.IsConfigured)
+	if !dKnown.IsConfigured {
+		t.Errorf("expected 10.100.1.10 to be configured, got IsConfigured=%v", dKnown.IsConfigured)
 	}
 	if dKnown.Hostname != "static-workstation" {
 		t.Errorf("expected hostname static-workstation, got %s", dKnown.Hostname)
@@ -240,8 +235,8 @@ func TestListDevices_KnownAndUnknownWithDHCP(t *testing.T) {
 	if dUnknown == nil {
 		t.Fatal("missing 10.100.99.153")
 	}
-	if dUnknown.IsKnown || dUnknown.IsConfigured {
-		t.Errorf("expected 10.100.99.153 to be unknown (not in devices.yaml), got IsKnown=%v IsConfigured=%v", dUnknown.IsKnown, dUnknown.IsConfigured)
+	if dUnknown.IsConfigured {
+		t.Errorf("expected 10.100.99.153 to be unknown (not in devices.yaml), got IsConfigured=%v", dUnknown.IsConfigured)
 	}
 	if dUnknown.Hostname != "iphone" {
 		t.Errorf("expected hostname iphone from DHCP, got %s", dUnknown.Hostname)
@@ -251,9 +246,6 @@ func TestListDevices_KnownAndUnknownWithDHCP(t *testing.T) {
 	}
 	if dUnknown.DhcpLease.Hostname != "iphone" {
 		t.Errorf("expected dhcp_lease.hostname=iphone, got %s", dUnknown.DhcpLease.Hostname)
-	}
-	if dUnknown.DhcpLease.SubnetId != 99 {
-		t.Errorf("expected dhcp_lease.subnet_id=99, got %d", dUnknown.DhcpLease.SubnetId)
 	}
 }
 
