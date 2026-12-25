@@ -204,7 +204,7 @@ func (s *LanpilotService) ListDevices(
 	if s.tsdbDB != nil {
 		activeOverrides, _ = s.tsdbDB.ListActiveOverrides(time.Now())
 	}
-	runtimeTags := s.ComputeRuntimeTagOverrides(time.Now())
+	runtimeTags := s.ComputeRuntimeTagOverridesForDevices(time.Now(), configDevices)
 
 	cfgByIP := make(map[string]networkmgr.Device, len(configDevices))
 	cfgByMAC := make(map[string]networkmgr.Device, len(configDevices))

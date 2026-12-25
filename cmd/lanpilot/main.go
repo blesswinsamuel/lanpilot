@@ -306,8 +306,8 @@ func main() {
 	routerService.SetAuthManager(authMgr)
 
 	if networkMgr != nil {
-		networkMgr.SetOverridesProvider(func() []networkmgr.TagOverride {
-			return routerService.ComputeRuntimeTagOverrides(time.Now())
+		networkMgr.SetOverridesProvider(func(devices []networkmgr.Device) []networkmgr.TagOverride {
+			return routerService.ComputeRuntimeTagOverridesForDevices(time.Now(), devices)
 		})
 		if err := networkMgr.ApplyRuntimeChanges(); err != nil {
 			log.Printf("warn: initial runtime policy apply failed: %v", err)

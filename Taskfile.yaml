@@ -55,7 +55,7 @@ tasks:
     deps:
       - build
     cmds:
-      - ssh root@router "systemctl stop lanpilot-dev 2>/dev/null || true"
+      - ssh root@router "systemctl stop lanpilot-dev 2>/dev/null || true; systemctl reset-failed lanpilot-dev 2>/dev/null || true"
       - scp lanpilot-dev root@router:/root/lanpilot-dev
       - ssh root@router "systemd-run --unit=lanpilot-dev --setenv=PORT=9156 --setenv=HOST=0.0.0.0 --setenv=DB_PATH=/var/lib/lanpilot/lanpilot-dev.db --property=AmbientCapabilities='CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON' /root/lanpilot-dev lan"
       - sleep 1

@@ -86,6 +86,16 @@ func (s *LanpilotService) recordAudit(action, target, details string) {
 
 // ComputeRuntimeTagOverrides combines active SQLite overrides and currently active schedules.
 func (s *LanpilotService) ComputeRuntimeTagOverrides(now time.Time) []networkmgr.TagOverride {
+	var configDevs []networkmgr.Device
+	if s.networkMgr != nil {
+		configDevs = s.networkMgr.GetDevices()
+	}
+	return s.ComputeRuntimeTagOverridesForDevices(now, configDevs)
+}
+
+// ComputeRuntimeTagOverridesForDevices combines active SQLite overrides and currently active
+// schedules against the supplied device snapshot without calling back into networkMgr.
+func (s *LanpilotService) ComputeRuntimeTagOverridesForDevices(now time.Time, configDevs []networkmgr.Device) []networkmgr.TagOverride {
 	if s.tsdbDB == nil {
 		return nil
 	}
@@ -93,10 +103,6 @@ func (s *LanpilotService) ComputeRuntimeTagOverrides(now time.Time) []networkmgr
 
 	// 1. Active schedules (lower priority than explicit manual overrides)
 	if schedules, err := s.tsdbDB.ListSchedules(); err == nil {
-		var configDevs []networkmgr.Device
-		if s.networkMgr != nil {
-			configDevs = s.networkMgr.GetDevices()
-		}
 		for _, sched := range schedules {
 			if !sched.IsActiveAt(now) {
 				continue

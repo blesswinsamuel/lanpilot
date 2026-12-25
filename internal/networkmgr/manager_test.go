@@ -152,7 +152,7 @@ dns_records: []
 	}
 
 	// 6. Test runtime overrides (including an unconfigured guest MAC)
-	mgr.SetOverridesProvider(func() []TagOverride {
+	mgr.SetOverridesProvider(func(_ []Device) []TagOverride {
 		return []TagOverride{
 			{MAC: "aa:bb:cc:dd:ee:01", Tag: "paused", Action: "add"},
 			{MAC: "aa:bb:cc:dd:ee:02", Tag: "allow_internet", Action: "remove"},

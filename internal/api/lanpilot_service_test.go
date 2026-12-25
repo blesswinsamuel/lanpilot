@@ -541,5 +541,84 @@ func TestLanpilotService_NetworkMgr(t *testing.T) {
 	}
 }
 
+func TestLanpilotService_OverridesProviderDoesNotDeadlock(t *testing.T) {
+	tmpDir := t.TempDir()
+	db, err := tsdb.Open(filepath.Join(tmpDir, "test.db"))
+	if err != nil {
+		t.Fatalf("Open failed: %v", err)
+	}
+	defer db.Close()
+
+	devicesPath := filepath.Join(tmpDir, "devices.yaml")
+	seedYAML := `version: 1
+nftables_sets:
+  - name: paused_devices
+    type: mac
+    tags: [paused]
+devices:
+  - id: tv
+    name: TV
+    mac: aa:bb:cc:dd:ee:01
+    ip: 10.100.1.50
+    tags: [media]
+`
+	if err := os.WriteFile(devicesPath, []byte(seedYAML), 0644); err != nil {
+		t.Fatalf("write devices.yaml: %v", err)
+	}
+
+	mgr, err := networkmgr.NewManager(networkmgr.Options{
+		DevicesPath:          devicesPath,
+		DnsmasqDhcpHostsPath: filepath.Join(tmpDir, "dnsmasq.dhcp-hosts"),
+		DnsmasqHostsPath:     filepath.Join(tmpDir, "dnsmasq.hosts"),
+		DnsmasqAddressesPath: filepath.Join(tmpDir, "dnsmasq.addresses"),
+		NftablesSetsPath:     filepath.Join(tmpDir, "nftables-sets.nft"),
+		DisableSystemReload:  true,
+	})
+	if err != nil {
+		t.Fatalf("NewManager failed: %v", err)
+	}
+
+	if _, err := db.UpsertSchedule(tsdb.TagSchedule{
+		Name:        "Bedtime",
+		TargetType:  "tag",
+		TargetValue: "media",
+		Tag:         "paused",
+		Action:      "add",
+		DaysOfWeek:  []int{0, 1, 2, 3, 4, 5, 6},
+		StartTime:   "00:00",
+		EndTime:     "23:59",
+		Enabled:     true,
+	}); err != nil {
+		t.Fatalf("UpsertSchedule failed: %v", err)
+	}
+
+	svc := NewLanpilotService("eth0", "10.100.0.0/16", nil, nil, nil, db, nil, nil, nil, mgr)
+	mgr.SetOverridesProvider(func(devices []networkmgr.Device) []networkmgr.TagOverride {
+		return svc.ComputeRuntimeTagOverridesForDevices(time.Now(), devices)
+	})
+
+	done := make(chan error, 1)
+	go func() {
+		if err := mgr.ApplyRuntimeChanges(); err != nil {
+			done <- err
+			return
+		}
+		statuses := mgr.GetNftablesSetStatuses()
+		if len(statuses) != 1 || len(statuses[0].Elements) != 1 || statuses[0].Elements[0] != "aa:bb:cc:dd:ee:01" {
+			t.Errorf("unexpected paused_devices statuses: %+v", statuses)
+		}
+		done <- nil
+	}()
+
+	select {
+	case err := <-done:
+		if err != nil {
+			t.Fatalf("ApplyRuntimeChanges failed: %v", err)
+		}
+	case <-time.After(3 * time.Second):
+		t.Fatal("ApplyRuntimeChanges deadlocked")
+	}
+}
+
 
 

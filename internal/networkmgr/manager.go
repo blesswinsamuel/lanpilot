@@ -118,7 +118,7 @@ type Manager struct {
 	nftablesTable       string
 	lastExternalModTime time.Time
 	reloadStatus        ReloadStatus
-	overridesProvider   func() []TagOverride
+	overridesProvider   func(devices []Device) []TagOverride
 	reloadDnsmasqFn     func() error
 	validateDnsmasqFn   func(dhcpHosts, hosts, addresses []byte) error
 	applyNftablesFn     func(table string, includeNFT, applyScript []byte) error
@@ -210,8 +210,10 @@ func NewManager(opts Options) (*Manager, error) {
 	return m, nil
 }
 
-// SetOverridesProvider registers a callback returning active runtime tag overrides.
-func (m *Manager) SetOverridesProvider(fn func() []TagOverride) {
+// SetOverridesProvider registers a callback returning active runtime tag overrides
+// for the given snapshot of configured devices. The callback is invoked while the
+// manager lock is held and must not call back into the manager.
+func (m *Manager) SetOverridesProvider(fn func(devices []Device) []TagOverride) {
 	m.mu.Lock()
 	defer m.mu.Unlock()
 	m.overridesProvider = fn
@@ -323,7 +325,9 @@ func (m *Manager) getOverridesLocked() []TagOverride {
 	if m.overridesProvider == nil {
 		return nil
 	}
-	return m.overridesProvider()
+	devs := make([]Device, len(m.cfg.Devices))
+	copy(devs, m.cfg.Devices)
+	return m.overridesProvider(devs)
 }
 
 func computeEffectiveTags(dev Device, overrides []TagOverride) []string {
