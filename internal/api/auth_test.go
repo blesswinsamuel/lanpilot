@@ -3,6 +3,8 @@ package api
 import (
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"testing"
 	"time"
 )
@@ -12,6 +14,7 @@ func TestAuthManager(t *testing.T) {
 	if err != nil {
 		t.Fatalf("NewAuthManager failed: %v", err)
 	}
+	auth.SetAPIToken("dedicated-api-token")
 	if !auth.Enabled() {
 		t.Fatalf("expected auth enabled")
 	}
@@ -20,7 +23,10 @@ func TestAuthManager(t *testing.T) {
 	}
 
 	now := time.Now()
-	tok := auth.CreateSessionToken(now)
+	tok, err := auth.CreateSessionToken(now)
+	if err != nil {
+		t.Fatalf("CreateSessionToken failed: %v", err)
+	}
 	if !auth.VerifySessionToken(tok, now.Add(time.Hour)) {
 		t.Errorf("expected valid token")
 	}
@@ -51,21 +57,73 @@ func TestAuthManager(t *testing.T) {
 		t.Errorf("expected 200 on Login, got %d", recLogin.Code)
 	}
 
-	// Authenticated via cookie -> 200
+	// Spoofed path ending in /Login must still require auth
+	reqSpoof := httptest.NewRequest(http.MethodPost, "/evil/Login", nil)
+	recSpoof := httptest.NewRecorder()
+	handler.ServeHTTP(recSpoof, reqSpoof)
+	if recSpoof.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 on spoofed /Login path, got %d", recSpoof.Code)
+	}
+
+	// Multi-header Cookie (HTTP/2 style) -> 200
 	reqCookie := httptest.NewRequest(http.MethodPost, "/lanpilot.v1.LanpilotService/ListDevices", nil)
-	reqCookie.AddCookie(&http.Cookie{Name: sessionCookieName, Value: tok})
+	reqCookie.Header.Add("Cookie", "other=value")
+	reqCookie.Header.Add("Cookie", sessionCookieName+"="+tok)
 	recCookie := httptest.NewRecorder()
 	handler.ServeHTTP(recCookie, reqCookie)
 	if recCookie.Code != http.StatusOK {
-		t.Errorf("expected 200 with cookie, got %d", recCookie.Code)
+		t.Errorf("expected 200 with multi-header cookie, got %d", recCookie.Code)
 	}
 
-	// Authenticated via Bearer password -> 200
+	// Raw password as Bearer must be rejected
+	reqPwBearer := httptest.NewRequest(http.MethodPost, "/lanpilot.v1.LanpilotService/ListDevices", nil)
+	reqPwBearer.Header.Set("Authorization", "Bearer super-secret")
+	recPwBearer := httptest.NewRecorder()
+	handler.ServeHTTP(recPwBearer, reqPwBearer)
+	if recPwBearer.Code != http.StatusUnauthorized {
+		t.Errorf("expected 401 for raw password bearer token, got %d", recPwBearer.Code)
+	}
+
+	// Dedicated API token -> 200
 	reqBearer := httptest.NewRequest(http.MethodPost, "/lanpilot.v1.LanpilotService/ListDevices", nil)
-	reqBearer.Header.Set("Authorization", "Bearer super-secret")
+	reqBearer.Header.Set("Authorization", "Bearer dedicated-api-token")
 	recBearer := httptest.NewRecorder()
 	handler.ServeHTTP(recBearer, reqBearer)
 	if recBearer.Code != http.StatusOK {
-		t.Errorf("expected 200 with bearer, got %d", recBearer.Code)
+		t.Errorf("expected 200 with dedicated API token, got %d", recBearer.Code)
+	}
+
+	// Token revocation
+	auth.RevokeSessionToken(tok, now)
+	if auth.VerifySessionToken(tok, now.Add(time.Minute)) {
+		t.Errorf("expected revoked token rejected")
+	}
+
+	// Rate limiting
+	for range maxLoginFailures {
+		if !auth.AllowLoginAttempt(now) {
+			t.Fatal("expected attempt allowed before limit")
+		}
+		auth.RecordLoginFailure(now)
+	}
+	if auth.AllowLoginAttempt(now) {
+		t.Errorf("expected login attempt blocked after max failures")
+	}
+	if !auth.AllowLoginAttempt(now.Add(loginRateWindow + time.Second)) {
+		t.Errorf("expected login attempt allowed after window expires")
+	}
+
+	// Empty AUTH_PASSWORD_FILE must fail
+	emptyFile := filepath.Join(t.TempDir(), "pw")
+	if err := os.WriteFile(emptyFile, []byte("  \n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := NewAuthManager("", emptyFile, nil); err == nil {
+		t.Errorf("expected error for empty AUTH_PASSWORD_FILE")
+	}
+
+	// Short session secret must fail
+	if _, err := NewAuthManager("pw", "", []byte("short")); err == nil {
+		t.Errorf("expected error for short AUTH_SESSION_SECRET")
 	}
 }

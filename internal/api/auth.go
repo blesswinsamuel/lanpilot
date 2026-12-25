@@ -12,19 +12,30 @@ import (
 	"os"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
+
+	"github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1/lanpilotv1connect"
 )
 
 const (
-	sessionCookieName = "lanpilot_session"
-	sessionTTL        = 30 * 24 * time.Hour
+	sessionCookieName  = "lanpilot_session"
+	sessionTTL         = 30 * 24 * time.Hour
+	minSessionSecret   = 16
+	loginRateWindow    = time.Minute
+	maxLoginFailures   = 10
 )
 
-// AuthManager provides simple password-based session auth backed by signed HttpOnly cookies.
-// When password is empty, auth is disabled (open access).
+// AuthManager provides password-based session auth backed by signed HttpOnly cookies,
+// with optional separate bearer API token, token revocation on logout, and login rate limiting.
 type AuthManager struct {
 	password string
+	apiToken string
 	secret   []byte
+
+	mu       sync.Mutex
+	revoked  map[string]int64 // token -> expiry unix
+	failures []time.Time
 }
 
 // NewAuthManager creates an AuthManager from AUTH_PASSWORD / AUTH_PASSWORD_FILE and AUTH_SESSION_SECRET.
@@ -35,7 +46,10 @@ func NewAuthManager(password, passwordFile string, sessionSecret []byte) (*AuthM
 		if err != nil {
 			return nil, fmt.Errorf("read AUTH_PASSWORD_FILE %q: %w", passwordFile, err)
 		}
-		pw = strings.TrimRight(string(data), "\r\n")
+		pw = strings.TrimSpace(string(data))
+		if pw == "" {
+			return nil, fmt.Errorf("AUTH_PASSWORD_FILE %q is empty", passwordFile)
+		}
 	}
 
 	secret := sessionSecret
@@ -44,12 +58,25 @@ func NewAuthManager(password, passwordFile string, sessionSecret []byte) (*AuthM
 		if _, err := rand.Read(secret); err != nil {
 			return nil, fmt.Errorf("generate session secret: %w", err)
 		}
+	} else if len(secret) < minSessionSecret {
+		return nil, fmt.Errorf("AUTH_SESSION_SECRET must be at least %d bytes", minSessionSecret)
 	}
 
 	return &AuthManager{
 		password: pw,
 		secret:   secret,
+		revoked:  make(map[string]int64),
 	}, nil
+}
+
+// SetAPIToken configures an optional dedicated bearer token separate from the login password.
+func (a *AuthManager) SetAPIToken(token string) {
+	if a == nil {
+		return
+	}
+	a.mu.Lock()
+	a.apiToken = strings.TrimSpace(token)
+	a.mu.Unlock()
 }
 
 func (a *AuthManager) Enabled() bool {
@@ -63,45 +90,108 @@ func (a *AuthManager) VerifyPassword(candidate string) bool {
 	return subtle.ConstantTimeCompare([]byte(candidate), []byte(a.password)) == 1
 }
 
-func (a *AuthManager) CreateSessionToken(now time.Time) string {
+func (a *AuthManager) VerifyAPIToken(candidate string) bool {
+	if a == nil {
+		return false
+	}
+	a.mu.Lock()
+	tok := a.apiToken
+	a.mu.Unlock()
+	if tok == "" {
+		return false
+	}
+	return subtle.ConstantTimeCompare([]byte(candidate), []byte(tok)) == 1
+}
+
+func (a *AuthManager) AllowLoginAttempt(now time.Time) bool {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	cutoff := now.Add(-loginRateWindow)
+	kept := a.failures[:0]
+	for _, ts := range a.failures {
+		if ts.After(cutoff) {
+			kept = append(kept, ts)
+		}
+	}
+	a.failures = kept
+	return len(a.failures) < maxLoginFailures
+}
+
+func (a *AuthManager) RecordLoginFailure(now time.Time) {
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	a.failures = append(a.failures, now)
+}
+
+func (a *AuthManager) CreateSessionToken(now time.Time) (string, error) {
 	exp := now.Add(sessionTTL).Unix()
-	nonce := make([]byte, 12)
-	_, _ = rand.Read(nonce)
+	nonce := make([]byte, 16)
+	if _, err := rand.Read(nonce); err != nil {
+		return "", fmt.Errorf("generate session nonce: %w", err)
+	}
 	payload := fmt.Sprintf("%d:%s", exp, hex.EncodeToString(nonce))
 	sig := a.sign(payload)
-	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(sig)
+	return base64.RawURLEncoding.EncodeToString([]byte(payload)) + "." + base64.RawURLEncoding.EncodeToString(sig), nil
+}
+
+func (a *AuthManager) RevokeSessionToken(token string, now time.Time) {
+	if token == "" {
+		return
+	}
+	expUnix, ok := a.parseValidTokenExpiry(token, now)
+	if !ok {
+		return
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	for tok, exp := range a.revoked {
+		if now.Unix() >= exp {
+			delete(a.revoked, tok)
+		}
+	}
+	a.revoked[token] = expUnix
+}
+
+func (a *AuthManager) parseValidTokenExpiry(token string, now time.Time) (int64, bool) {
+	parts := strings.SplitN(token, ".", 2)
+	if len(parts) != 2 {
+		return 0, false
+	}
+	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
+	if err != nil {
+		return 0, false
+	}
+	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
+	if err != nil {
+		return 0, false
+	}
+	payload := string(payloadBytes)
+	expectedSig := a.sign(payload)
+	if !hmac.Equal(sigBytes, expectedSig) {
+		return 0, false
+	}
+	expStr, _, ok := strings.Cut(payload, ":")
+	if !ok {
+		return 0, false
+	}
+	expUnix, err := strconv.ParseInt(expStr, 10, 64)
+	if err != nil || now.Unix() >= expUnix {
+		return 0, false
+	}
+	return expUnix, true
 }
 
 func (a *AuthManager) VerifySessionToken(token string, now time.Time) bool {
 	if !a.Enabled() {
 		return true
 	}
-	parts := strings.SplitN(token, ".", 2)
-	if len(parts) != 2 {
+	if _, ok := a.parseValidTokenExpiry(token, now); !ok {
 		return false
 	}
-	payloadBytes, err := base64.RawURLEncoding.DecodeString(parts[0])
-	if err != nil {
-		return false
-	}
-	sigBytes, err := base64.RawURLEncoding.DecodeString(parts[1])
-	if err != nil {
-		return false
-	}
-	payload := string(payloadBytes)
-	expectedSig := a.sign(payload)
-	if !hmac.Equal(sigBytes, expectedSig) {
-		return false
-	}
-	expStr, _, ok := strings.Cut(payload, ":")
-	if !ok {
-		return false
-	}
-	expUnix, err := strconv.ParseInt(expStr, 10, 64)
-	if err != nil {
-		return false
-	}
-	return now.Unix() < expUnix
+	a.mu.Lock()
+	_, revoked := a.revoked[token]
+	a.mu.Unlock()
+	return !revoked
 }
 
 func (a *AuthManager) sign(payload string) []byte {
@@ -110,46 +200,50 @@ func (a *AuthManager) sign(payload string) []byte {
 	return mac.Sum(nil)
 }
 
-func (a *AuthManager) IsRequestAuthenticated(r *http.Request) bool {
+func (a *AuthManager) sessionTokenFromHeaders(hdr http.Header) string {
+	for _, cVal := range hdr.Values("Cookie") {
+		for _, part := range strings.Split(cVal, ";") {
+			k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
+			if ok && k == sessionCookieName && v != "" {
+				return v
+			}
+		}
+	}
+	return ""
+}
+
+func (a *AuthManager) IsHeadersAuthenticated(hdr http.Header) bool {
 	if !a.Enabled() {
 		return true
 	}
-	if authz := r.Header.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-		token := strings.TrimPrefix(authz, "Bearer ")
-		if a.VerifyPassword(token) {
+	if authz := hdr.Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
+		if a.VerifyAPIToken(strings.TrimPrefix(authz, "Bearer ")) {
 			return true
 		}
 	}
-	if c, err := r.Cookie(sessionCookieName); err == nil && c.Value != "" {
-		if a.VerifySessionToken(c.Value, time.Now()) {
+	if tok := a.sessionTokenFromHeaders(hdr); tok != "" {
+		if a.VerifySessionToken(tok, time.Now()) {
 			return true
 		}
 	}
 	return false
 }
 
-func (a *AuthManager) SetSessionCookie(w http.ResponseWriter, r *http.Request) {
-	isHTTPS := r.TLS != nil || strings.EqualFold(r.Header.Get("X-Forwarded-Proto"), "https")
-	http.SetCookie(w, &http.Cookie{
-		Name:     sessionCookieName,
-		Value:    a.CreateSessionToken(time.Now()),
-		Path:     "/",
-		MaxAge:   int(sessionTTL.Seconds()),
-		HttpOnly: true,
-		SameSite: http.SameSiteLaxMode,
-		Secure:   isHTTPS,
-	})
+func (a *AuthManager) IsRequestAuthenticated(r *http.Request) bool {
+	return a.IsHeadersAuthenticated(r.Header)
 }
 
-func (a *AuthManager) ClearSessionCookie(w http.ResponseWriter) {
-	http.SetCookie(w, &http.Cookie{
+func formatSessionCookie(value string, maxAge int, secure bool) string {
+	c := &http.Cookie{
 		Name:     sessionCookieName,
-		Value:    "",
+		Value:    value,
 		Path:     "/",
-		MaxAge:   -1,
+		MaxAge:   maxAge,
 		HttpOnly: true,
 		SameSite: http.SameSiteLaxMode,
-	})
+		Secure:   secure,
+	}
+	return c.String()
 }
 
 // WrapHTTP enforces auth on all Connect-RPC endpoints except public auth endpoints.
@@ -160,9 +254,9 @@ func (a *AuthManager) WrapHTTP(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		p := r.URL.Path
 		if r.Method == http.MethodOptions ||
-			strings.HasSuffix(p, "/GetAuthStatus") ||
-			strings.HasSuffix(p, "/Login") ||
-			strings.HasSuffix(p, "/Logout") {
+			p == lanpilotv1connect.LanpilotServiceGetAuthStatusProcedure ||
+			p == lanpilotv1connect.LanpilotServiceLoginProcedure ||
+			p == lanpilotv1connect.LanpilotServiceLogoutProcedure {
 			next.ServeHTTP(w, r)
 			return
 		}

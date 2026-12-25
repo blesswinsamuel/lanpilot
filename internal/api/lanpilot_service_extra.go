@@ -195,24 +195,7 @@ func (s *LanpilotService) GetAuthStatus(
 	enabled := s.authManager != nil && s.authManager.Enabled()
 	authenticated := !enabled
 	if enabled {
-		if cVal := req.Header().Get("Cookie"); cVal != "" {
-			for _, part := range strings.Split(cVal, ";") {
-				k, v, ok := strings.Cut(strings.TrimSpace(part), "=")
-				if ok && k == sessionCookieName {
-					if s.authManager.VerifySessionToken(v, time.Now()) {
-						authenticated = true
-					}
-					break
-				}
-			}
-		}
-		if !authenticated {
-			if authz := req.Header().Get("Authorization"); strings.HasPrefix(authz, "Bearer ") {
-				if s.authManager.VerifyPassword(strings.TrimPrefix(authz, "Bearer ")) {
-					authenticated = true
-				}
-			}
-		}
+		authenticated = s.authManager.IsHeadersAuthenticated(req.Header())
 	}
 	return connect.NewResponse(&lanpilotv1.GetAuthStatusResponse{
 		AuthEnabled:   enabled,
@@ -227,20 +210,24 @@ func (s *LanpilotService) Login(
 	if s.authManager == nil || !s.authManager.Enabled() {
 		return connect.NewResponse(&lanpilotv1.LoginResponse{Success: true}), nil
 	}
+	now := time.Now()
+	if !s.authManager.AllowLoginAttempt(now) {
+		return nil, connect.NewError(connect.CodeResourceExhausted, fmt.Errorf("too many failed login attempts; try again later"))
+	}
 	if !s.authManager.VerifyPassword(req.Msg.Password) {
+		s.authManager.RecordLoginFailure(now)
 		return connect.NewResponse(&lanpilotv1.LoginResponse{
 			Success:      false,
 			ErrorMessage: "Invalid password",
 		}), nil
 	}
-	res := connect.NewResponse(&lanpilotv1.LoginResponse{Success: true})
-	tok := s.authManager.CreateSessionToken(time.Now())
-	secure := strings.EqualFold(req.Header().Get("X-Forwarded-Proto"), "https")
-	cookie := fmt.Sprintf("%s=%s; Path=/; Max-Age=%d; HttpOnly; SameSite=Lax", sessionCookieName, tok, int(sessionTTL.Seconds()))
-	if secure {
-		cookie += "; Secure"
+	tok, err := s.authManager.CreateSessionToken(now)
+	if err != nil {
+		return nil, connect.NewError(connect.CodeInternal, fmt.Errorf("create session: %w", err))
 	}
-	res.Header().Add("Set-Cookie", cookie)
+	res := connect.NewResponse(&lanpilotv1.LoginResponse{Success: true})
+	secure := strings.EqualFold(req.Header().Get("X-Forwarded-Proto"), "https")
+	res.Header().Add("Set-Cookie", formatSessionCookie(tok, int(sessionTTL.Seconds()), secure))
 	return res, nil
 }
 
@@ -248,8 +235,14 @@ func (s *LanpilotService) Logout(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.LogoutRequest],
 ) (*connect.Response[lanpilotv1.LogoutResponse], error) {
+	if s.authManager != nil && s.authManager.Enabled() {
+		if tok := s.authManager.sessionTokenFromHeaders(req.Header()); tok != "" {
+			s.authManager.RevokeSessionToken(tok, time.Now())
+		}
+	}
 	res := connect.NewResponse(&lanpilotv1.LogoutResponse{Success: true})
-	res.Header().Add("Set-Cookie", fmt.Sprintf("%s=; Path=/; Max-Age=0; HttpOnly; SameSite=Lax", sessionCookieName))
+	secure := strings.EqualFold(req.Header().Get("X-Forwarded-Proto"), "https")
+	res.Header().Add("Set-Cookie", formatSessionCookie("", -1, secure))
 	return res, nil
 }
 
