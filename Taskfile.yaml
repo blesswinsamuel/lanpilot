@@ -1,6 +1,14 @@
 version: 3
 
+vars:
+  ROUTER_HOST: '{{.ROUTER_HOST | default "root@router"}}'
+  LAN_IFACE: '{{.LAN_IFACE | default "lan"}}'
+
 tasks:
+  buf-lint:
+    cmds:
+      - buf lint
+
   buf-generate:
     cmds:
       - buf generate
@@ -13,11 +21,11 @@ tasks:
       - internal/lanpilot/ebpfcollector_x86_bpfel.go
       - internal/lanpilot/ebpfcollector_x86_bpfel.o
     cmds:
-      - docker build . -f Dockerfile.generate -t blesswinsamuel/lanpilot:generate
-      - docker create blesswinsamuel/lanpilot:generate > /tmp/container_id
-      - defer: rm /tmp/container_id
-      - defer: docker rm -f $(cat /tmp/container_id)
-      - docker cp $(cat /tmp/container_id):/generated/. ./internal/lanpilot/
+      - |
+        docker build . -f Dockerfile.generate -t blesswinsamuel/lanpilot:generate
+        cid="$(docker create blesswinsamuel/lanpilot:generate)"
+        trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
+        docker cp "$cid:/generated/." ./internal/lanpilot/
 
   web-install:
     cmds:
@@ -26,6 +34,7 @@ tasks:
   web-build:
     cmds:
       - cd web && bun run build
+      - rm -rf internal/web/dist
       - mkdir -p internal/web/dist
       - cp -r web/dist/* internal/web/dist/
 
@@ -38,14 +47,14 @@ tasks:
       - go-generate
       - web-build
     cmds:
-      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o lanpilot ./cmd/lanpilot
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o lanpilot ./cmd/lanpilot
 
   build:
     deps:
       - go-generate
       - web-build
     cmds:
-      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -o lanpilot-dev ./cmd/lanpilot
+      - CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o lanpilot-dev ./cmd/lanpilot
 
   deploy:
     deps:
@@ -55,11 +64,11 @@ tasks:
     deps:
       - build
     cmds:
-      - ssh root@router "systemctl stop lanpilot-dev 2>/dev/null || true; systemctl reset-failed lanpilot-dev 2>/dev/null || true"
-      - scp lanpilot-dev root@router:/root/lanpilot-dev
-      - ssh root@router "systemd-run --unit=lanpilot-dev --setenv=PORT=9156 --setenv=HOST=0.0.0.0 --setenv=DB_PATH=/var/lib/lanpilot/lanpilot-dev.db --property=AmbientCapabilities='CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON' /root/lanpilot-dev lan"
+      - ssh {{.ROUTER_HOST}} "systemctl stop lanpilot-dev 2>/dev/null || true; systemctl reset-failed lanpilot-dev 2>/dev/null || true"
+      - scp lanpilot-dev {{.ROUTER_HOST}}:/root/lanpilot-dev
+      - ssh {{.ROUTER_HOST}} "systemd-run --unit=lanpilot-dev --setenv=PORT=9156 --setenv=HOST=0.0.0.0 --setenv=DB_PATH=/var/lib/lanpilot/lanpilot-dev.db --property=AmbientCapabilities='CAP_NET_ADMIN CAP_NET_RAW CAP_BPF CAP_PERFMON' /root/lanpilot-dev {{.LAN_IFACE}}"
       - sleep 1
-      - ssh root@router "systemctl is-active lanpilot-dev"
+      - ssh {{.ROUTER_HOST}} "systemctl is-active lanpilot-dev"
 
   logs:
     deps:
@@ -67,7 +76,7 @@ tasks:
 
   logs-dev:
     cmds:
-      - ssh root@router "journalctl -u lanpilot-dev -f"
+      - ssh {{.ROUTER_HOST}} "journalctl -u lanpilot-dev -f"
 
   stop:
     deps:
@@ -75,7 +84,7 @@ tasks:
 
   stop-dev:
     cmds:
-      - ssh root@router "systemctl stop lanpilot-dev"
+      - ssh {{.ROUTER_HOST}} "systemctl stop lanpilot-dev"
 
   status:
     deps:
@@ -83,10 +92,4 @@ tasks:
 
   status-dev:
     cmds:
-      - ssh root@router "systemctl status lanpilot-dev"
-
-  copy-to-router:
-    cmds:
-      - ssh root@router "pkill -f lanpilot" || true
-      - scp lanpilot root@router:/root/lanpilot
-      - ssh root@router "nix-shell -p autoPatchelfHook --run 'autoPatchelf /root/lanpilot'"
+      - ssh {{.ROUTER_HOST}} "systemctl status lanpilot-dev"

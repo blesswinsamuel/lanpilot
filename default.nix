@@ -14,8 +14,16 @@
 
 buildGoApplication {
   pname = "lanpilot";
-  version = "0.1";
+  version = "2.1.0";
   pwd = ./.;
   src = ./.;
   modules = ./gomod2nix.toml;
+  subPackages = [ "cmd/lanpilot" ];
+  CGO_ENABLED = 0;
+
+  meta = with pkgs.lib; {
+    description = "Lightweight LAN control plane and observability daemon for Linux routers";
+    homepage = "https://github.com/blesswinsamuel/lanpilot";
+    mainProgram = "lanpilot";
+  };
 }

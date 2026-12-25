@@ -20,5 +20,11 @@ pkgs.mkShell {
   packages = [
     goEnv
     gomod2nix
+    pkgs.bun
+    pkgs.buf
+    pkgs.go-task
+    pkgs.clang
+    pkgs.llvm
+    pkgs.sqlite
   ];
 }
