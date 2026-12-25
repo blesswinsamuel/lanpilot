@@ -22,6 +22,8 @@ services:
     run: bun run dev
     dir: ./web
     port: 9157
+    env:
+      VITE_ALLOWED_HOSTS: .mac-studio.dev.bless.win
     build:
       run: bun install
       sources: [web/package.json, web/bun.lock]
