@@ -3,7 +3,8 @@ module github.com/blesswinsamuel/lanpilot
 go 1.26.0
 
 require (
-	connectrpc.com/connect v1.20.0
+	connectrpc.com/connect v1.21.1
+	connectrpc.com/connect/v2 v2.2.0
 	github.com/cilium/ebpf v0.21.0
 	github.com/fsnotify/fsnotify v1.10.1
 	github.com/pressly/goose/v3 v3.28.0
