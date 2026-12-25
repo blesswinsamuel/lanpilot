@@ -14,14 +14,11 @@ import (
 
 // DHCPLease represents a single lease parsed from a dnsmasq lease file.
 type DHCPLease struct {
-	IPAddr        string
-	MACAddr       string
-	Hostname      string
-	ClientID      string
-	ValidLifetime time.Duration
-	Expire        time.Time
-	SubnetID      int64
-	State         int64
+	IPAddr   string
+	MACAddr  string
+	Hostname string
+	ClientID string
+	Expire   time.Time
 }
 
 // DHCPLeaseReader reads DHCP leases from disk.
@@ -184,7 +181,6 @@ func parseDnsmasqLeases(r io.Reader) ([]DHCPLease, error) {
 			Hostname: hostname,
 			ClientID: clientID,
 			Expire:   expireTime,
-			State:    0,
 		})
 	}
 

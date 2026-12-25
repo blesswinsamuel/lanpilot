@@ -1082,15 +1082,12 @@ func (x *ArpInfo) GetInterface() string {
 }
 
 type DhcpLeaseInfo struct {
-	state                protoimpl.MessageState `protogen:"open.v1"`
-	Hostname             string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
-	ClientId             string                 `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
-	ValidLifetimeSeconds int64                  `protobuf:"varint,3,opt,name=valid_lifetime_seconds,json=validLifetimeSeconds,proto3" json:"valid_lifetime_seconds,omitempty"`
-	ExpireUnix           int64                  `protobuf:"varint,4,opt,name=expire_unix,json=expireUnix,proto3" json:"expire_unix,omitempty"`
-	SubnetId             int64                  `protobuf:"varint,5,opt,name=subnet_id,json=subnetId,proto3" json:"subnet_id,omitempty"`
-	State                int64                  `protobuf:"varint,6,opt,name=state,proto3" json:"state,omitempty"`
-	unknownFields        protoimpl.UnknownFields
-	sizeCache            protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Hostname      string                 `protobuf:"bytes,1,opt,name=hostname,proto3" json:"hostname,omitempty"`
+	ClientId      string                 `protobuf:"bytes,2,opt,name=client_id,json=clientId,proto3" json:"client_id,omitempty"`
+	ExpireUnix    int64                  `protobuf:"varint,3,opt,name=expire_unix,json=expireUnix,proto3" json:"expire_unix,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *DhcpLeaseInfo) Reset() {
@@ -1137,30 +1134,9 @@ func (x *DhcpLeaseInfo) GetClientId() string {
 	return ""
 }
 
-func (x *DhcpLeaseInfo) GetValidLifetimeSeconds() int64 {
-	if x != nil {
-		return x.ValidLifetimeSeconds
-	}
-	return 0
-}
-
 func (x *DhcpLeaseInfo) GetExpireUnix() int64 {
 	if x != nil {
 		return x.ExpireUnix
-	}
-	return 0
-}
-
-func (x *DhcpLeaseInfo) GetSubnetId() int64 {
-	if x != nil {
-		return x.SubnetId
-	}
-	return 0
-}
-
-func (x *DhcpLeaseInfo) GetState() int64 {
-	if x != nil {
-		return x.State
 	}
 	return 0
 }
@@ -1281,17 +1257,16 @@ type Device struct {
 	Protocols       []*ProtocolTraffic     `protobuf:"bytes,12,rep,name=protocols,proto3" json:"protocols,omitempty"`
 	Peers           []*PeerTraffic         `protobuf:"bytes,13,rep,name=peers,proto3" json:"peers,omitempty"`
 	Vendor          string                 `protobuf:"bytes,14,opt,name=vendor,proto3" json:"vendor,omitempty"`
-	IsKnown         bool                   `protobuf:"varint,15,opt,name=is_known,json=isKnown,proto3" json:"is_known,omitempty"`
-	DhcpLease       *DhcpLeaseInfo         `protobuf:"bytes,16,opt,name=dhcp_lease,json=dhcpLease,proto3" json:"dhcp_lease,omitempty"`
-	Tags            []string               `protobuf:"bytes,17,rep,name=tags,proto3" json:"tags,omitempty"`
-	Vlan            string                 `protobuf:"bytes,18,opt,name=vlan,proto3" json:"vlan,omitempty"`
-	ConfigName      string                 `protobuf:"bytes,19,opt,name=config_name,json=configName,proto3" json:"config_name,omitempty"`
-	ConfigId        string                 `protobuf:"bytes,20,opt,name=config_id,json=configId,proto3" json:"config_id,omitempty"`
-	ConfigHostnames []string               `protobuf:"bytes,21,rep,name=config_hostnames,json=configHostnames,proto3" json:"config_hostnames,omitempty"`
-	IsConfigured    bool                   `protobuf:"varint,22,opt,name=is_configured,json=isConfigured,proto3" json:"is_configured,omitempty"`
-	EffectiveTags   []string               `protobuf:"bytes,23,rep,name=effective_tags,json=effectiveTags,proto3" json:"effective_tags,omitempty"`
-	IsPaused        bool                   `protobuf:"varint,24,opt,name=is_paused,json=isPaused,proto3" json:"is_paused,omitempty"`
-	ActiveOverrides []*DeviceOverride      `protobuf:"bytes,25,rep,name=active_overrides,json=activeOverrides,proto3" json:"active_overrides,omitempty"`
+	DhcpLease       *DhcpLeaseInfo         `protobuf:"bytes,15,opt,name=dhcp_lease,json=dhcpLease,proto3" json:"dhcp_lease,omitempty"`
+	Tags            []string               `protobuf:"bytes,16,rep,name=tags,proto3" json:"tags,omitempty"`
+	Vlan            string                 `protobuf:"bytes,17,opt,name=vlan,proto3" json:"vlan,omitempty"`
+	ConfigName      string                 `protobuf:"bytes,18,opt,name=config_name,json=configName,proto3" json:"config_name,omitempty"`
+	ConfigId        string                 `protobuf:"bytes,19,opt,name=config_id,json=configId,proto3" json:"config_id,omitempty"`
+	ConfigHostnames []string               `protobuf:"bytes,20,rep,name=config_hostnames,json=configHostnames,proto3" json:"config_hostnames,omitempty"`
+	IsConfigured    bool                   `protobuf:"varint,21,opt,name=is_configured,json=isConfigured,proto3" json:"is_configured,omitempty"`
+	EffectiveTags   []string               `protobuf:"bytes,22,rep,name=effective_tags,json=effectiveTags,proto3" json:"effective_tags,omitempty"`
+	IsPaused        bool                   `protobuf:"varint,23,opt,name=is_paused,json=isPaused,proto3" json:"is_paused,omitempty"`
+	ActiveOverrides []*DeviceOverride      `protobuf:"bytes,24,rep,name=active_overrides,json=activeOverrides,proto3" json:"active_overrides,omitempty"`
 	unknownFields   protoimpl.UnknownFields
 	sizeCache       protoimpl.SizeCache
 }
@@ -1422,13 +1397,6 @@ func (x *Device) GetVendor() string {
 		return x.Vendor
 	}
 	return ""
-}
-
-func (x *Device) GetIsKnown() bool {
-	if x != nil {
-		return x.IsKnown
-	}
-	return false
 }
 
 func (x *Device) GetDhcpLease() *DhcpLeaseInfo {
@@ -1959,9 +1927,9 @@ func (x *InterfaceStatus) GetMac() string {
 
 type ReloadStatus struct {
 	state          protoimpl.MessageState `protogen:"open.v1"`
-	DnsmasqOk      bool                   `protobuf:"varint,1,opt,name=dnsmasq_ok,json=dnsmasqOk,proto3" json:"dnsmasq_ok,omitempty"`
+	DnsmasqOk      *bool                  `protobuf:"varint,1,opt,name=dnsmasq_ok,json=dnsmasqOk,proto3,oneof" json:"dnsmasq_ok,omitempty"`
 	DnsmasqError   string                 `protobuf:"bytes,2,opt,name=dnsmasq_error,json=dnsmasqError,proto3" json:"dnsmasq_error,omitempty"`
-	NftablesOk     bool                   `protobuf:"varint,3,opt,name=nftables_ok,json=nftablesOk,proto3" json:"nftables_ok,omitempty"`
+	NftablesOk     *bool                  `protobuf:"varint,3,opt,name=nftables_ok,json=nftablesOk,proto3,oneof" json:"nftables_ok,omitempty"`
 	NftablesError  string                 `protobuf:"bytes,4,opt,name=nftables_error,json=nftablesError,proto3" json:"nftables_error,omitempty"`
 	LastReloadUnix int64                  `protobuf:"varint,5,opt,name=last_reload_unix,json=lastReloadUnix,proto3" json:"last_reload_unix,omitempty"`
 	ConfigError    string                 `protobuf:"bytes,6,opt,name=config_error,json=configError,proto3" json:"config_error,omitempty"`
@@ -2000,8 +1968,8 @@ func (*ReloadStatus) Descriptor() ([]byte, []int) {
 }
 
 func (x *ReloadStatus) GetDnsmasqOk() bool {
-	if x != nil {
-		return x.DnsmasqOk
+	if x != nil && x.DnsmasqOk != nil {
+		return *x.DnsmasqOk
 	}
 	return false
 }
@@ -2014,8 +1982,8 @@ func (x *ReloadStatus) GetDnsmasqError() string {
 }
 
 func (x *ReloadStatus) GetNftablesOk() bool {
-	if x != nil {
-		return x.NftablesOk
+	if x != nil && x.NftablesOk != nil {
+		return *x.NftablesOk
 	}
 	return false
 }
@@ -2712,7 +2680,6 @@ func (x *ListConnectionsRequest) GetLimit() int32 {
 type ListConnectionsResponse struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Connections   []*ConnectionEntry     `protobuf:"bytes,1,rep,name=connections,proto3" json:"connections,omitempty"`
-	ErrorMessage  string                 `protobuf:"bytes,2,opt,name=error_message,json=errorMessage,proto3" json:"error_message,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
@@ -2752,13 +2719,6 @@ func (x *ListConnectionsResponse) GetConnections() []*ConnectionEntry {
 		return x.Connections
 	}
 	return nil
-}
-
-func (x *ListConnectionsResponse) GetErrorMessage() string {
-	if x != nil {
-		return x.ErrorMessage
-	}
-	return ""
 }
 
 type TailscalePeer struct {
@@ -3014,10 +2974,10 @@ func (x *GetTailscaleStatusResponse) GetPeers() []*TailscalePeer {
 }
 
 type StreamLiveStatsRequest struct {
-	state           protoimpl.MessageState `protogen:"open.v1"`
-	IntervalSeconds int32                  `protobuf:"varint,1,opt,name=interval_seconds,json=intervalSeconds,proto3" json:"interval_seconds,omitempty"`
-	unknownFields   protoimpl.UnknownFields
-	sizeCache       protoimpl.SizeCache
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	IntervalMs    int32                  `protobuf:"varint,1,opt,name=interval_ms,json=intervalMs,proto3" json:"interval_ms,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
 }
 
 func (x *StreamLiveStatsRequest) Reset() {
@@ -3050,9 +3010,9 @@ func (*StreamLiveStatsRequest) Descriptor() ([]byte, []int) {
 	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{40}
 }
 
-func (x *StreamLiveStatsRequest) GetIntervalSeconds() int32 {
+func (x *StreamLiveStatsRequest) GetIntervalMs() int32 {
 	if x != nil {
-		return x.IntervalSeconds
+		return x.IntervalMs
 	}
 	return 0
 }
@@ -3905,16 +3865,97 @@ func (x *ConfigDevice) GetTags() []string {
 	return nil
 }
 
+type ListConfigDevicesRequest struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListConfigDevicesRequest) Reset() {
+	*x = ListConfigDevicesRequest{}
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[53]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListConfigDevicesRequest) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListConfigDevicesRequest) ProtoMessage() {}
+
+func (x *ListConfigDevicesRequest) ProtoReflect() protoreflect.Message {
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[53]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListConfigDevicesRequest.ProtoReflect.Descriptor instead.
+func (*ListConfigDevicesRequest) Descriptor() ([]byte, []int) {
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{53}
+}
+
+type ListConfigDevicesResponse struct {
+	state         protoimpl.MessageState `protogen:"open.v1"`
+	Devices       []*ConfigDevice        `protobuf:"bytes,1,rep,name=devices,proto3" json:"devices,omitempty"`
+	unknownFields protoimpl.UnknownFields
+	sizeCache     protoimpl.SizeCache
+}
+
+func (x *ListConfigDevicesResponse) Reset() {
+	*x = ListConfigDevicesResponse{}
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[54]
+	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+	ms.StoreMessageInfo(mi)
+}
+
+func (x *ListConfigDevicesResponse) String() string {
+	return protoimpl.X.MessageStringOf(x)
+}
+
+func (*ListConfigDevicesResponse) ProtoMessage() {}
+
+func (x *ListConfigDevicesResponse) ProtoReflect() protoreflect.Message {
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[54]
+	if x != nil {
+		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
+		if ms.LoadMessageInfo() == nil {
+			ms.StoreMessageInfo(mi)
+		}
+		return ms
+	}
+	return mi.MessageOf(x)
+}
+
+// Deprecated: Use ListConfigDevicesResponse.ProtoReflect.Descriptor instead.
+func (*ListConfigDevicesResponse) Descriptor() ([]byte, []int) {
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{54}
+}
+
+func (x *ListConfigDevicesResponse) GetDevices() []*ConfigDevice {
+	if x != nil {
+		return x.Devices
+	}
+	return nil
+}
+
 type UpsertConfigDeviceRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Device        *ConfigDevice          `protobuf:"bytes,1,opt,name=device,proto3" json:"device,omitempty"`
+	OriginalId    string                 `protobuf:"bytes,2,opt,name=original_id,json=originalId,proto3" json:"original_id,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertConfigDeviceRequest) Reset() {
 	*x = UpsertConfigDeviceRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[53]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[55]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3926,7 +3967,7 @@ func (x *UpsertConfigDeviceRequest) String() string {
 func (*UpsertConfigDeviceRequest) ProtoMessage() {}
 
 func (x *UpsertConfigDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[53]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[55]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3939,7 +3980,7 @@ func (x *UpsertConfigDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertConfigDeviceRequest.ProtoReflect.Descriptor instead.
 func (*UpsertConfigDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{53}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{55}
 }
 
 func (x *UpsertConfigDeviceRequest) GetDevice() *ConfigDevice {
@@ -3947,6 +3988,13 @@ func (x *UpsertConfigDeviceRequest) GetDevice() *ConfigDevice {
 		return x.Device
 	}
 	return nil
+}
+
+func (x *UpsertConfigDeviceRequest) GetOriginalId() string {
+	if x != nil {
+		return x.OriginalId
+	}
+	return ""
 }
 
 type UpsertConfigDeviceResponse struct {
@@ -3959,7 +4007,7 @@ type UpsertConfigDeviceResponse struct {
 
 func (x *UpsertConfigDeviceResponse) Reset() {
 	*x = UpsertConfigDeviceResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[54]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[56]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -3971,7 +4019,7 @@ func (x *UpsertConfigDeviceResponse) String() string {
 func (*UpsertConfigDeviceResponse) ProtoMessage() {}
 
 func (x *UpsertConfigDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[54]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[56]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -3984,7 +4032,7 @@ func (x *UpsertConfigDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertConfigDeviceResponse.ProtoReflect.Descriptor instead.
 func (*UpsertConfigDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{54}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{56}
 }
 
 func (x *UpsertConfigDeviceResponse) GetDevice() *ConfigDevice {
@@ -4010,7 +4058,7 @@ type DeleteConfigDeviceRequest struct {
 
 func (x *DeleteConfigDeviceRequest) Reset() {
 	*x = DeleteConfigDeviceRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[55]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[57]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4022,7 +4070,7 @@ func (x *DeleteConfigDeviceRequest) String() string {
 func (*DeleteConfigDeviceRequest) ProtoMessage() {}
 
 func (x *DeleteConfigDeviceRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[55]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[57]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4035,7 +4083,7 @@ func (x *DeleteConfigDeviceRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteConfigDeviceRequest.ProtoReflect.Descriptor instead.
 func (*DeleteConfigDeviceRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{55}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{57}
 }
 
 func (x *DeleteConfigDeviceRequest) GetId() string {
@@ -4055,7 +4103,7 @@ type DeleteConfigDeviceResponse struct {
 
 func (x *DeleteConfigDeviceResponse) Reset() {
 	*x = DeleteConfigDeviceResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[56]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[58]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4067,7 +4115,7 @@ func (x *DeleteConfigDeviceResponse) String() string {
 func (*DeleteConfigDeviceResponse) ProtoMessage() {}
 
 func (x *DeleteConfigDeviceResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[56]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[58]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4080,7 +4128,7 @@ func (x *DeleteConfigDeviceResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteConfigDeviceResponse.ProtoReflect.Descriptor instead.
 func (*DeleteConfigDeviceResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{56}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{58}
 }
 
 func (x *DeleteConfigDeviceResponse) GetSuccess() bool {
@@ -4108,7 +4156,7 @@ type ConfigDnsRecord struct {
 
 func (x *ConfigDnsRecord) Reset() {
 	*x = ConfigDnsRecord{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[57]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[59]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4120,7 +4168,7 @@ func (x *ConfigDnsRecord) String() string {
 func (*ConfigDnsRecord) ProtoMessage() {}
 
 func (x *ConfigDnsRecord) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[57]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[59]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4133,7 +4181,7 @@ func (x *ConfigDnsRecord) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ConfigDnsRecord.ProtoReflect.Descriptor instead.
 func (*ConfigDnsRecord) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{57}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{59}
 }
 
 func (x *ConfigDnsRecord) GetName() string {
@@ -4165,7 +4213,7 @@ type ListConfigDnsRecordsRequest struct {
 
 func (x *ListConfigDnsRecordsRequest) Reset() {
 	*x = ListConfigDnsRecordsRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[58]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[60]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4177,7 +4225,7 @@ func (x *ListConfigDnsRecordsRequest) String() string {
 func (*ListConfigDnsRecordsRequest) ProtoMessage() {}
 
 func (x *ListConfigDnsRecordsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[58]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[60]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4190,7 +4238,7 @@ func (x *ListConfigDnsRecordsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConfigDnsRecordsRequest.ProtoReflect.Descriptor instead.
 func (*ListConfigDnsRecordsRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{58}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{60}
 }
 
 type ListConfigDnsRecordsResponse struct {
@@ -4202,7 +4250,7 @@ type ListConfigDnsRecordsResponse struct {
 
 func (x *ListConfigDnsRecordsResponse) Reset() {
 	*x = ListConfigDnsRecordsResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[59]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[61]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4214,7 +4262,7 @@ func (x *ListConfigDnsRecordsResponse) String() string {
 func (*ListConfigDnsRecordsResponse) ProtoMessage() {}
 
 func (x *ListConfigDnsRecordsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[59]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[61]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4227,7 +4275,7 @@ func (x *ListConfigDnsRecordsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListConfigDnsRecordsResponse.ProtoReflect.Descriptor instead.
 func (*ListConfigDnsRecordsResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{59}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{61}
 }
 
 func (x *ListConfigDnsRecordsResponse) GetRecords() []*ConfigDnsRecord {
@@ -4240,13 +4288,14 @@ func (x *ListConfigDnsRecordsResponse) GetRecords() []*ConfigDnsRecord {
 type UpsertConfigDnsRecordRequest struct {
 	state         protoimpl.MessageState `protogen:"open.v1"`
 	Record        *ConfigDnsRecord       `protobuf:"bytes,1,opt,name=record,proto3" json:"record,omitempty"`
+	OriginalName  string                 `protobuf:"bytes,2,opt,name=original_name,json=originalName,proto3" json:"original_name,omitempty"`
 	unknownFields protoimpl.UnknownFields
 	sizeCache     protoimpl.SizeCache
 }
 
 func (x *UpsertConfigDnsRecordRequest) Reset() {
 	*x = UpsertConfigDnsRecordRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[60]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[62]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4258,7 +4307,7 @@ func (x *UpsertConfigDnsRecordRequest) String() string {
 func (*UpsertConfigDnsRecordRequest) ProtoMessage() {}
 
 func (x *UpsertConfigDnsRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[60]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[62]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4271,7 +4320,7 @@ func (x *UpsertConfigDnsRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertConfigDnsRecordRequest.ProtoReflect.Descriptor instead.
 func (*UpsertConfigDnsRecordRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{60}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{62}
 }
 
 func (x *UpsertConfigDnsRecordRequest) GetRecord() *ConfigDnsRecord {
@@ -4279,6 +4328,13 @@ func (x *UpsertConfigDnsRecordRequest) GetRecord() *ConfigDnsRecord {
 		return x.Record
 	}
 	return nil
+}
+
+func (x *UpsertConfigDnsRecordRequest) GetOriginalName() string {
+	if x != nil {
+		return x.OriginalName
+	}
+	return ""
 }
 
 type UpsertConfigDnsRecordResponse struct {
@@ -4291,7 +4347,7 @@ type UpsertConfigDnsRecordResponse struct {
 
 func (x *UpsertConfigDnsRecordResponse) Reset() {
 	*x = UpsertConfigDnsRecordResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[61]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[63]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4303,7 +4359,7 @@ func (x *UpsertConfigDnsRecordResponse) String() string {
 func (*UpsertConfigDnsRecordResponse) ProtoMessage() {}
 
 func (x *UpsertConfigDnsRecordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[61]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[63]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4316,7 +4372,7 @@ func (x *UpsertConfigDnsRecordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertConfigDnsRecordResponse.ProtoReflect.Descriptor instead.
 func (*UpsertConfigDnsRecordResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{61}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{63}
 }
 
 func (x *UpsertConfigDnsRecordResponse) GetRecord() *ConfigDnsRecord {
@@ -4342,7 +4398,7 @@ type DeleteConfigDnsRecordRequest struct {
 
 func (x *DeleteConfigDnsRecordRequest) Reset() {
 	*x = DeleteConfigDnsRecordRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[62]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[64]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4354,7 +4410,7 @@ func (x *DeleteConfigDnsRecordRequest) String() string {
 func (*DeleteConfigDnsRecordRequest) ProtoMessage() {}
 
 func (x *DeleteConfigDnsRecordRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[62]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[64]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4367,7 +4423,7 @@ func (x *DeleteConfigDnsRecordRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteConfigDnsRecordRequest.ProtoReflect.Descriptor instead.
 func (*DeleteConfigDnsRecordRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{62}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{64}
 }
 
 func (x *DeleteConfigDnsRecordRequest) GetName() string {
@@ -4387,7 +4443,7 @@ type DeleteConfigDnsRecordResponse struct {
 
 func (x *DeleteConfigDnsRecordResponse) Reset() {
 	*x = DeleteConfigDnsRecordResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[63]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[65]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4399,7 +4455,7 @@ func (x *DeleteConfigDnsRecordResponse) String() string {
 func (*DeleteConfigDnsRecordResponse) ProtoMessage() {}
 
 func (x *DeleteConfigDnsRecordResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[63]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[65]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4412,7 +4468,7 @@ func (x *DeleteConfigDnsRecordResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteConfigDnsRecordResponse.ProtoReflect.Descriptor instead.
 func (*DeleteConfigDnsRecordResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{63}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{65}
 }
 
 func (x *DeleteConfigDnsRecordResponse) GetSuccess() bool {
@@ -4445,7 +4501,7 @@ type NftablesSetStatus struct {
 
 func (x *NftablesSetStatus) Reset() {
 	*x = NftablesSetStatus{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[64]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[66]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4457,7 +4513,7 @@ func (x *NftablesSetStatus) String() string {
 func (*NftablesSetStatus) ProtoMessage() {}
 
 func (x *NftablesSetStatus) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[64]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[66]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4470,7 +4526,7 @@ func (x *NftablesSetStatus) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use NftablesSetStatus.ProtoReflect.Descriptor instead.
 func (*NftablesSetStatus) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{64}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{66}
 }
 
 func (x *NftablesSetStatus) GetName() string {
@@ -4537,7 +4593,7 @@ type ListNftablesSetsRequest struct {
 
 func (x *ListNftablesSetsRequest) Reset() {
 	*x = ListNftablesSetsRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[65]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[67]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4549,7 +4605,7 @@ func (x *ListNftablesSetsRequest) String() string {
 func (*ListNftablesSetsRequest) ProtoMessage() {}
 
 func (x *ListNftablesSetsRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[65]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[67]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4562,7 +4618,7 @@ func (x *ListNftablesSetsRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNftablesSetsRequest.ProtoReflect.Descriptor instead.
 func (*ListNftablesSetsRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{65}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{67}
 }
 
 type ListNftablesSetsResponse struct {
@@ -4575,7 +4631,7 @@ type ListNftablesSetsResponse struct {
 
 func (x *ListNftablesSetsResponse) Reset() {
 	*x = ListNftablesSetsResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[66]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[68]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4587,7 +4643,7 @@ func (x *ListNftablesSetsResponse) String() string {
 func (*ListNftablesSetsResponse) ProtoMessage() {}
 
 func (x *ListNftablesSetsResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[66]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[68]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4600,7 +4656,7 @@ func (x *ListNftablesSetsResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListNftablesSetsResponse.ProtoReflect.Descriptor instead.
 func (*ListNftablesSetsResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{66}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{68}
 }
 
 func (x *ListNftablesSetsResponse) GetSets() []*NftablesSetStatus {
@@ -4625,7 +4681,7 @@ type ListOverridesRequest struct {
 
 func (x *ListOverridesRequest) Reset() {
 	*x = ListOverridesRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[67]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[69]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4637,7 +4693,7 @@ func (x *ListOverridesRequest) String() string {
 func (*ListOverridesRequest) ProtoMessage() {}
 
 func (x *ListOverridesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[67]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[69]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4650,7 +4706,7 @@ func (x *ListOverridesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOverridesRequest.ProtoReflect.Descriptor instead.
 func (*ListOverridesRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{67}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{69}
 }
 
 type ListOverridesResponse struct {
@@ -4662,7 +4718,7 @@ type ListOverridesResponse struct {
 
 func (x *ListOverridesResponse) Reset() {
 	*x = ListOverridesResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[68]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[70]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4674,7 +4730,7 @@ func (x *ListOverridesResponse) String() string {
 func (*ListOverridesResponse) ProtoMessage() {}
 
 func (x *ListOverridesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[68]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[70]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4687,7 +4743,7 @@ func (x *ListOverridesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListOverridesResponse.ProtoReflect.Descriptor instead.
 func (*ListOverridesResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{68}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{70}
 }
 
 func (x *ListOverridesResponse) GetOverrides() []*DeviceOverride {
@@ -4711,7 +4767,7 @@ type CreateOverrideRequest struct {
 
 func (x *CreateOverrideRequest) Reset() {
 	*x = CreateOverrideRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[69]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[71]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4723,7 +4779,7 @@ func (x *CreateOverrideRequest) String() string {
 func (*CreateOverrideRequest) ProtoMessage() {}
 
 func (x *CreateOverrideRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[69]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[71]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4736,7 +4792,7 @@ func (x *CreateOverrideRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateOverrideRequest.ProtoReflect.Descriptor instead.
 func (*CreateOverrideRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{69}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{71}
 }
 
 func (x *CreateOverrideRequest) GetMac() string {
@@ -4791,7 +4847,7 @@ type CreateOverrideResponse struct {
 
 func (x *CreateOverrideResponse) Reset() {
 	*x = CreateOverrideResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[70]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[72]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4803,7 +4859,7 @@ func (x *CreateOverrideResponse) String() string {
 func (*CreateOverrideResponse) ProtoMessage() {}
 
 func (x *CreateOverrideResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[70]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[72]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4816,7 +4872,7 @@ func (x *CreateOverrideResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use CreateOverrideResponse.ProtoReflect.Descriptor instead.
 func (*CreateOverrideResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{70}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{72}
 }
 
 func (x *CreateOverrideResponse) GetOverride() *DeviceOverride {
@@ -4842,7 +4898,7 @@ type DeleteOverrideRequest struct {
 
 func (x *DeleteOverrideRequest) Reset() {
 	*x = DeleteOverrideRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[71]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[73]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4854,7 +4910,7 @@ func (x *DeleteOverrideRequest) String() string {
 func (*DeleteOverrideRequest) ProtoMessage() {}
 
 func (x *DeleteOverrideRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[71]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[73]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4867,7 +4923,7 @@ func (x *DeleteOverrideRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteOverrideRequest.ProtoReflect.Descriptor instead.
 func (*DeleteOverrideRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{71}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{73}
 }
 
 func (x *DeleteOverrideRequest) GetId() int64 {
@@ -4887,7 +4943,7 @@ type DeleteOverrideResponse struct {
 
 func (x *DeleteOverrideResponse) Reset() {
 	*x = DeleteOverrideResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[72]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[74]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4899,7 +4955,7 @@ func (x *DeleteOverrideResponse) String() string {
 func (*DeleteOverrideResponse) ProtoMessage() {}
 
 func (x *DeleteOverrideResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[72]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[74]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4912,7 +4968,7 @@ func (x *DeleteOverrideResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteOverrideResponse.ProtoReflect.Descriptor instead.
 func (*DeleteOverrideResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{72}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{74}
 }
 
 func (x *DeleteOverrideResponse) GetSuccess() bool {
@@ -4949,7 +5005,7 @@ type TagSchedule struct {
 
 func (x *TagSchedule) Reset() {
 	*x = TagSchedule{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[73]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[75]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -4961,7 +5017,7 @@ func (x *TagSchedule) String() string {
 func (*TagSchedule) ProtoMessage() {}
 
 func (x *TagSchedule) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[73]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[75]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -4974,7 +5030,7 @@ func (x *TagSchedule) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use TagSchedule.ProtoReflect.Descriptor instead.
 func (*TagSchedule) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{73}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{75}
 }
 
 func (x *TagSchedule) GetId() int64 {
@@ -5069,7 +5125,7 @@ type ListSchedulesRequest struct {
 
 func (x *ListSchedulesRequest) Reset() {
 	*x = ListSchedulesRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[74]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[76]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5081,7 +5137,7 @@ func (x *ListSchedulesRequest) String() string {
 func (*ListSchedulesRequest) ProtoMessage() {}
 
 func (x *ListSchedulesRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[74]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[76]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5094,7 +5150,7 @@ func (x *ListSchedulesRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSchedulesRequest.ProtoReflect.Descriptor instead.
 func (*ListSchedulesRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{74}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{76}
 }
 
 type ListSchedulesResponse struct {
@@ -5106,7 +5162,7 @@ type ListSchedulesResponse struct {
 
 func (x *ListSchedulesResponse) Reset() {
 	*x = ListSchedulesResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[75]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[77]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5118,7 +5174,7 @@ func (x *ListSchedulesResponse) String() string {
 func (*ListSchedulesResponse) ProtoMessage() {}
 
 func (x *ListSchedulesResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[75]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[77]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5131,7 +5187,7 @@ func (x *ListSchedulesResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListSchedulesResponse.ProtoReflect.Descriptor instead.
 func (*ListSchedulesResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{75}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{77}
 }
 
 func (x *ListSchedulesResponse) GetSchedules() []*TagSchedule {
@@ -5150,7 +5206,7 @@ type UpsertScheduleRequest struct {
 
 func (x *UpsertScheduleRequest) Reset() {
 	*x = UpsertScheduleRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[76]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[78]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5162,7 +5218,7 @@ func (x *UpsertScheduleRequest) String() string {
 func (*UpsertScheduleRequest) ProtoMessage() {}
 
 func (x *UpsertScheduleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[76]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[78]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5175,7 +5231,7 @@ func (x *UpsertScheduleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertScheduleRequest.ProtoReflect.Descriptor instead.
 func (*UpsertScheduleRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{76}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{78}
 }
 
 func (x *UpsertScheduleRequest) GetSchedule() *TagSchedule {
@@ -5195,7 +5251,7 @@ type UpsertScheduleResponse struct {
 
 func (x *UpsertScheduleResponse) Reset() {
 	*x = UpsertScheduleResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[77]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[79]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5207,7 +5263,7 @@ func (x *UpsertScheduleResponse) String() string {
 func (*UpsertScheduleResponse) ProtoMessage() {}
 
 func (x *UpsertScheduleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[77]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[79]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5220,7 +5276,7 @@ func (x *UpsertScheduleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use UpsertScheduleResponse.ProtoReflect.Descriptor instead.
 func (*UpsertScheduleResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{77}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{79}
 }
 
 func (x *UpsertScheduleResponse) GetSchedule() *TagSchedule {
@@ -5246,7 +5302,7 @@ type DeleteScheduleRequest struct {
 
 func (x *DeleteScheduleRequest) Reset() {
 	*x = DeleteScheduleRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[78]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[80]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5258,7 +5314,7 @@ func (x *DeleteScheduleRequest) String() string {
 func (*DeleteScheduleRequest) ProtoMessage() {}
 
 func (x *DeleteScheduleRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[78]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[80]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5271,7 +5327,7 @@ func (x *DeleteScheduleRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteScheduleRequest.ProtoReflect.Descriptor instead.
 func (*DeleteScheduleRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{78}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{80}
 }
 
 func (x *DeleteScheduleRequest) GetId() int64 {
@@ -5291,7 +5347,7 @@ type DeleteScheduleResponse struct {
 
 func (x *DeleteScheduleResponse) Reset() {
 	*x = DeleteScheduleResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[79]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[81]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5303,7 +5359,7 @@ func (x *DeleteScheduleResponse) String() string {
 func (*DeleteScheduleResponse) ProtoMessage() {}
 
 func (x *DeleteScheduleResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[79]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[81]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5316,7 +5372,7 @@ func (x *DeleteScheduleResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use DeleteScheduleResponse.ProtoReflect.Descriptor instead.
 func (*DeleteScheduleResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{79}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{81}
 }
 
 func (x *DeleteScheduleResponse) GetSuccess() bool {
@@ -5347,7 +5403,7 @@ type AuditEntry struct {
 
 func (x *AuditEntry) Reset() {
 	*x = AuditEntry{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[80]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[82]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5359,7 +5415,7 @@ func (x *AuditEntry) String() string {
 func (*AuditEntry) ProtoMessage() {}
 
 func (x *AuditEntry) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[80]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[82]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5372,7 +5428,7 @@ func (x *AuditEntry) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use AuditEntry.ProtoReflect.Descriptor instead.
 func (*AuditEntry) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{80}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{82}
 }
 
 func (x *AuditEntry) GetId() int64 {
@@ -5426,7 +5482,7 @@ type ListAuditLogRequest struct {
 
 func (x *ListAuditLogRequest) Reset() {
 	*x = ListAuditLogRequest{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[81]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[83]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5438,7 +5494,7 @@ func (x *ListAuditLogRequest) String() string {
 func (*ListAuditLogRequest) ProtoMessage() {}
 
 func (x *ListAuditLogRequest) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[81]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[83]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5451,7 +5507,7 @@ func (x *ListAuditLogRequest) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditLogRequest.ProtoReflect.Descriptor instead.
 func (*ListAuditLogRequest) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{81}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{83}
 }
 
 func (x *ListAuditLogRequest) GetLimit() int32 {
@@ -5470,7 +5526,7 @@ type ListAuditLogResponse struct {
 
 func (x *ListAuditLogResponse) Reset() {
 	*x = ListAuditLogResponse{}
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[82]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[84]
 	ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 	ms.StoreMessageInfo(mi)
 }
@@ -5482,7 +5538,7 @@ func (x *ListAuditLogResponse) String() string {
 func (*ListAuditLogResponse) ProtoMessage() {}
 
 func (x *ListAuditLogResponse) ProtoReflect() protoreflect.Message {
-	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[82]
+	mi := &file_lanpilot_v1_lanpilot_proto_msgTypes[84]
 	if x != nil {
 		ms := protoimpl.X.MessageStateOf(protoimpl.Pointer(x))
 		if ms.LoadMessageInfo() == nil {
@@ -5495,7 +5551,7 @@ func (x *ListAuditLogResponse) ProtoReflect() protoreflect.Message {
 
 // Deprecated: Use ListAuditLogResponse.ProtoReflect.Descriptor instead.
 func (*ListAuditLogResponse) Descriptor() ([]byte, []int) {
-	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{82}
+	return file_lanpilot_v1_lanpilot_proto_rawDescGZIP(), []int{84}
 }
 
 func (x *ListAuditLogResponse) GetEntries() []*AuditEntry {
@@ -5583,15 +5639,12 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\aArpInfo\x12\x14\n" +
 	"\x05flags\x18\x01 \x01(\x03R\x05flags\x12\x19\n" +
 	"\bis_valid\x18\x02 \x01(\bR\aisValid\x12\x1c\n" +
-	"\tinterface\x18\x03 \x01(\tR\tinterface\"\xd2\x01\n" +
+	"\tinterface\x18\x03 \x01(\tR\tinterface\"i\n" +
 	"\rDhcpLeaseInfo\x12\x1a\n" +
 	"\bhostname\x18\x01 \x01(\tR\bhostname\x12\x1b\n" +
-	"\tclient_id\x18\x02 \x01(\tR\bclientId\x124\n" +
-	"\x16valid_lifetime_seconds\x18\x03 \x01(\x03R\x14validLifetimeSeconds\x12\x1f\n" +
-	"\vexpire_unix\x18\x04 \x01(\x03R\n" +
-	"expireUnix\x12\x1b\n" +
-	"\tsubnet_id\x18\x05 \x01(\x03R\bsubnetId\x12\x14\n" +
-	"\x05state\x18\x06 \x01(\x03R\x05state\"\xd4\x01\n" +
+	"\tclient_id\x18\x02 \x01(\tR\bclientId\x12\x1f\n" +
+	"\vexpire_unix\x18\x03 \x01(\x03R\n" +
+	"expireUnix\"\xd4\x01\n" +
 	"\x0eDeviceOverride\x12\x0e\n" +
 	"\x02id\x18\x01 \x01(\x03R\x02id\x12\x10\n" +
 	"\x03mac\x18\x02 \x01(\tR\x03mac\x12\x0e\n" +
@@ -5600,7 +5653,7 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\x06action\x18\x05 \x01(\tR\x06action\x12\x16\n" +
 	"\x06reason\x18\x06 \x01(\tR\x06reason\x12&\n" +
 	"\x0fexpires_at_unix\x18\a \x01(\x03R\rexpiresAtUnix\x12&\n" +
-	"\x0fcreated_at_unix\x18\b \x01(\x03R\rcreatedAtUnix\"\xbd\a\n" +
+	"\x0fcreated_at_unix\x18\b \x01(\x03R\rcreatedAtUnix\"\xa2\a\n" +
 	"\x06Device\x12\x17\n" +
 	"\aip_addr\x18\x01 \x01(\tR\x06ipAddr\x12\x19\n" +
 	"\bmac_addr\x18\x02 \x01(\tR\amacAddr\x12\x1a\n" +
@@ -5616,20 +5669,19 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\x03lan\x18\v \x01(\v2\x1f.lanpilot.v1.DirectionalTrafficR\x03lan\x12:\n" +
 	"\tprotocols\x18\f \x03(\v2\x1c.lanpilot.v1.ProtocolTrafficR\tprotocols\x12.\n" +
 	"\x05peers\x18\r \x03(\v2\x18.lanpilot.v1.PeerTrafficR\x05peers\x12\x16\n" +
-	"\x06vendor\x18\x0e \x01(\tR\x06vendor\x12\x19\n" +
-	"\bis_known\x18\x0f \x01(\bR\aisKnown\x129\n" +
+	"\x06vendor\x18\x0e \x01(\tR\x06vendor\x129\n" +
 	"\n" +
-	"dhcp_lease\x18\x10 \x01(\v2\x1a.lanpilot.v1.DhcpLeaseInfoR\tdhcpLease\x12\x12\n" +
-	"\x04tags\x18\x11 \x03(\tR\x04tags\x12\x12\n" +
-	"\x04vlan\x18\x12 \x01(\tR\x04vlan\x12\x1f\n" +
-	"\vconfig_name\x18\x13 \x01(\tR\n" +
+	"dhcp_lease\x18\x0f \x01(\v2\x1a.lanpilot.v1.DhcpLeaseInfoR\tdhcpLease\x12\x12\n" +
+	"\x04tags\x18\x10 \x03(\tR\x04tags\x12\x12\n" +
+	"\x04vlan\x18\x11 \x01(\tR\x04vlan\x12\x1f\n" +
+	"\vconfig_name\x18\x12 \x01(\tR\n" +
 	"configName\x12\x1b\n" +
-	"\tconfig_id\x18\x14 \x01(\tR\bconfigId\x12)\n" +
-	"\x10config_hostnames\x18\x15 \x03(\tR\x0fconfigHostnames\x12#\n" +
-	"\ris_configured\x18\x16 \x01(\bR\fisConfigured\x12%\n" +
-	"\x0eeffective_tags\x18\x17 \x03(\tR\reffectiveTags\x12\x1b\n" +
-	"\tis_paused\x18\x18 \x01(\bR\bisPaused\x12F\n" +
-	"\x10active_overrides\x18\x19 \x03(\v2\x1b.lanpilot.v1.DeviceOverrideR\x0factiveOverrides\"D\n" +
+	"\tconfig_id\x18\x13 \x01(\tR\bconfigId\x12)\n" +
+	"\x10config_hostnames\x18\x14 \x03(\tR\x0fconfigHostnames\x12#\n" +
+	"\ris_configured\x18\x15 \x01(\bR\fisConfigured\x12%\n" +
+	"\x0eeffective_tags\x18\x16 \x03(\tR\reffectiveTags\x12\x1b\n" +
+	"\tis_paused\x18\x17 \x01(\bR\bisPaused\x12F\n" +
+	"\x10active_overrides\x18\x18 \x03(\v2\x1b.lanpilot.v1.DeviceOverrideR\x0factiveOverrides\"D\n" +
 	"\x13ListDevicesResponse\x12-\n" +
 	"\adevices\x18\x01 \x03(\v2\x13.lanpilot.v1.DeviceR\adevices\"\x1a\n" +
 	"\x18GetInternetHealthRequest\"\xc5\x03\n" +
@@ -5671,16 +5723,18 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"oper_state\x18\x02 \x01(\tR\toperState\x12\x1d\n" +
 	"\n" +
 	"speed_mbps\x18\x03 \x01(\x03R\tspeedMbps\x12\x10\n" +
-	"\x03mac\x18\x04 \x01(\tR\x03mac\"\xe7\x01\n" +
-	"\fReloadStatus\x12\x1d\n" +
+	"\x03mac\x18\x04 \x01(\tR\x03mac\"\x90\x02\n" +
+	"\fReloadStatus\x12\"\n" +
 	"\n" +
-	"dnsmasq_ok\x18\x01 \x01(\bR\tdnsmasqOk\x12#\n" +
-	"\rdnsmasq_error\x18\x02 \x01(\tR\fdnsmasqError\x12\x1f\n" +
-	"\vnftables_ok\x18\x03 \x01(\bR\n" +
-	"nftablesOk\x12%\n" +
+	"dnsmasq_ok\x18\x01 \x01(\bH\x00R\tdnsmasqOk\x88\x01\x01\x12#\n" +
+	"\rdnsmasq_error\x18\x02 \x01(\tR\fdnsmasqError\x12$\n" +
+	"\vnftables_ok\x18\x03 \x01(\bH\x01R\n" +
+	"nftablesOk\x88\x01\x01\x12%\n" +
 	"\x0enftables_error\x18\x04 \x01(\tR\rnftablesError\x12(\n" +
 	"\x10last_reload_unix\x18\x05 \x01(\x03R\x0elastReloadUnix\x12!\n" +
-	"\fconfig_error\x18\x06 \x01(\tR\vconfigError\"\x18\n" +
+	"\fconfig_error\x18\x06 \x01(\tR\vconfigErrorB\r\n" +
+	"\v_dnsmasq_okB\x0e\n" +
+	"\f_nftables_ok\"\x18\n" +
 	"\x16GetSystemHealthRequest\"\xb6\x04\n" +
 	"\x17GetSystemHealthResponse\x12\x15\n" +
 	"\x06load_1\x18\x01 \x01(\x01R\x05load1\x12\x15\n" +
@@ -5742,10 +5796,9 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\x16ListConnectionsRequest\x12\x1b\n" +
 	"\tip_filter\x18\x01 \x01(\tR\bipFilter\x12\x1a\n" +
 	"\bprotocol\x18\x02 \x01(\tR\bprotocol\x12\x14\n" +
-	"\x05limit\x18\x03 \x01(\x05R\x05limit\"~\n" +
+	"\x05limit\x18\x03 \x01(\x05R\x05limit\"Y\n" +
 	"\x17ListConnectionsResponse\x12>\n" +
-	"\vconnections\x18\x01 \x03(\v2\x1c.lanpilot.v1.ConnectionEntryR\vconnections\x12#\n" +
-	"\rerror_message\x18\x02 \x01(\tR\ferrorMessage\"\x80\x03\n" +
+	"\vconnections\x18\x01 \x03(\v2\x1c.lanpilot.v1.ConnectionEntryR\vconnections\"\x80\x03\n" +
 	"\rTailscalePeer\x12\x1b\n" +
 	"\thost_name\x18\x01 \x01(\tR\bhostName\x12\x19\n" +
 	"\bdns_name\x18\x02 \x01(\tR\adnsName\x12#\n" +
@@ -5767,9 +5820,10 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\rbackend_state\x18\x02 \x01(\tR\fbackendState\x12#\n" +
 	"\rerror_message\x18\x03 \x01(\tR\ferrorMessage\x12.\n" +
 	"\x04self\x18\x04 \x01(\v2\x1a.lanpilot.v1.TailscalePeerR\x04self\x120\n" +
-	"\x05peers\x18\x05 \x03(\v2\x1a.lanpilot.v1.TailscalePeerR\x05peers\"C\n" +
-	"\x16StreamLiveStatsRequest\x12)\n" +
-	"\x10interval_seconds\x18\x01 \x01(\x05R\x0fintervalSeconds\"\x8d\x04\n" +
+	"\x05peers\x18\x05 \x03(\v2\x1a.lanpilot.v1.TailscalePeerR\x05peers\"9\n" +
+	"\x16StreamLiveStatsRequest\x12\x1f\n" +
+	"\vinterval_ms\x18\x01 \x01(\x05R\n" +
+	"intervalMs\"\x8d\x04\n" +
 	"\x11LiveStatsResponse\x12%\n" +
 	"\x0etimestamp_unix\x18\x01 \x01(\x03R\rtimestampUnix\x12$\n" +
 	"\x0einternet_is_up\x18\x02 \x01(\bR\finternetIsUp\x128\n" +
@@ -5844,9 +5898,14 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\x04vlan\x18\x04 \x01(\tR\x04vlan\x12\x0e\n" +
 	"\x02ip\x18\x05 \x01(\tR\x02ip\x12\x1c\n" +
 	"\thostnames\x18\x06 \x03(\tR\thostnames\x12\x12\n" +
-	"\x04tags\x18\a \x03(\tR\x04tags\"N\n" +
+	"\x04tags\x18\a \x03(\tR\x04tags\"\x1a\n" +
+	"\x18ListConfigDevicesRequest\"P\n" +
+	"\x19ListConfigDevicesResponse\x123\n" +
+	"\adevices\x18\x01 \x03(\v2\x19.lanpilot.v1.ConfigDeviceR\adevices\"o\n" +
 	"\x19UpsertConfigDeviceRequest\x121\n" +
-	"\x06device\x18\x01 \x01(\v2\x19.lanpilot.v1.ConfigDeviceR\x06device\"\x8f\x01\n" +
+	"\x06device\x18\x01 \x01(\v2\x19.lanpilot.v1.ConfigDeviceR\x06device\x12\x1f\n" +
+	"\voriginal_id\x18\x02 \x01(\tR\n" +
+	"originalId\"\x8f\x01\n" +
 	"\x1aUpsertConfigDeviceResponse\x121\n" +
 	"\x06device\x18\x01 \x01(\v2\x19.lanpilot.v1.ConfigDeviceR\x06device\x12>\n" +
 	"\rreload_status\x18\x02 \x01(\v2\x19.lanpilot.v1.ReloadStatusR\freloadStatus\"+\n" +
@@ -5861,9 +5920,10 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\aaliases\x18\x03 \x03(\tR\aaliases\"\x1d\n" +
 	"\x1bListConfigDnsRecordsRequest\"V\n" +
 	"\x1cListConfigDnsRecordsResponse\x126\n" +
-	"\arecords\x18\x01 \x03(\v2\x1c.lanpilot.v1.ConfigDnsRecordR\arecords\"T\n" +
+	"\arecords\x18\x01 \x03(\v2\x1c.lanpilot.v1.ConfigDnsRecordR\arecords\"y\n" +
 	"\x1cUpsertConfigDnsRecordRequest\x124\n" +
-	"\x06record\x18\x01 \x01(\v2\x1c.lanpilot.v1.ConfigDnsRecordR\x06record\"\x95\x01\n" +
+	"\x06record\x18\x01 \x01(\v2\x1c.lanpilot.v1.ConfigDnsRecordR\x06record\x12#\n" +
+	"\roriginal_name\x18\x02 \x01(\tR\foriginalName\"\x95\x01\n" +
 	"\x1dUpsertConfigDnsRecordResponse\x124\n" +
 	"\x06record\x18\x01 \x01(\v2\x1c.lanpilot.v1.ConfigDnsRecordR\x06record\x12>\n" +
 	"\rreload_status\x18\x02 \x01(\v2\x19.lanpilot.v1.ReloadStatusR\freloadStatus\"2\n" +
@@ -5946,7 +6006,7 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"\x13ListAuditLogRequest\x12\x14\n" +
 	"\x05limit\x18\x01 \x01(\x05R\x05limit\"I\n" +
 	"\x14ListAuditLogResponse\x121\n" +
-	"\aentries\x18\x01 \x03(\v2\x17.lanpilot.v1.AuditEntryR\aentries2\xa8\x15\n" +
+	"\aentries\x18\x01 \x03(\v2\x17.lanpilot.v1.AuditEntryR\aentries2\x8c\x16\n" +
 	"\x0fLanpilotService\x12V\n" +
 	"\rGetAuthStatus\x12!.lanpilot.v1.GetAuthStatusRequest\x1a\".lanpilot.v1.GetAuthStatusResponse\x12>\n" +
 	"\x05Login\x12\x19.lanpilot.v1.LoginRequest\x1a\x1a.lanpilot.v1.LoginResponse\x12A\n" +
@@ -5965,7 +6025,8 @@ const file_lanpilot_v1_lanpilot_proto_rawDesc = "" +
 	"PingDevice\x12\x1e.lanpilot.v1.PingDeviceRequest\x1a\x1f.lanpilot.v1.PingDeviceResponse\x12J\n" +
 	"\tWakeOnLan\x12\x1d.lanpilot.v1.WakeOnLanRequest\x1a\x1e.lanpilot.v1.WakeOnLanResponse\x12V\n" +
 	"\rGetDDNSStatus\x12!.lanpilot.v1.GetDDNSStatusRequest\x1a\".lanpilot.v1.GetDDNSStatusResponse\x12G\n" +
-	"\bSyncDDNS\x12\x1c.lanpilot.v1.SyncDDNSRequest\x1a\x1d.lanpilot.v1.SyncDDNSResponse\x12e\n" +
+	"\bSyncDDNS\x12\x1c.lanpilot.v1.SyncDDNSRequest\x1a\x1d.lanpilot.v1.SyncDDNSResponse\x12b\n" +
+	"\x11ListConfigDevices\x12%.lanpilot.v1.ListConfigDevicesRequest\x1a&.lanpilot.v1.ListConfigDevicesResponse\x12e\n" +
 	"\x12UpsertConfigDevice\x12&.lanpilot.v1.UpsertConfigDeviceRequest\x1a'.lanpilot.v1.UpsertConfigDeviceResponse\x12e\n" +
 	"\x12DeleteConfigDevice\x12&.lanpilot.v1.DeleteConfigDeviceRequest\x1a'.lanpilot.v1.DeleteConfigDeviceResponse\x12k\n" +
 	"\x14ListConfigDnsRecords\x12(.lanpilot.v1.ListConfigDnsRecordsRequest\x1a).lanpilot.v1.ListConfigDnsRecordsResponse\x12n\n" +
@@ -5992,7 +6053,7 @@ func file_lanpilot_v1_lanpilot_proto_rawDescGZIP() []byte {
 	return file_lanpilot_v1_lanpilot_proto_rawDescData
 }
 
-var file_lanpilot_v1_lanpilot_proto_msgTypes = make([]protoimpl.MessageInfo, 85)
+var file_lanpilot_v1_lanpilot_proto_msgTypes = make([]protoimpl.MessageInfo, 87)
 var file_lanpilot_v1_lanpilot_proto_goTypes = []any{
 	(*GetAuthStatusRequest)(nil),          // 0: lanpilot.v1.GetAuthStatusRequest
 	(*GetAuthStatusResponse)(nil),         // 1: lanpilot.v1.GetAuthStatusResponse
@@ -6047,38 +6108,40 @@ var file_lanpilot_v1_lanpilot_proto_goTypes = []any{
 	(*SyncDDNSRequest)(nil),               // 50: lanpilot.v1.SyncDDNSRequest
 	(*SyncDDNSResponse)(nil),              // 51: lanpilot.v1.SyncDDNSResponse
 	(*ConfigDevice)(nil),                  // 52: lanpilot.v1.ConfigDevice
-	(*UpsertConfigDeviceRequest)(nil),     // 53: lanpilot.v1.UpsertConfigDeviceRequest
-	(*UpsertConfigDeviceResponse)(nil),    // 54: lanpilot.v1.UpsertConfigDeviceResponse
-	(*DeleteConfigDeviceRequest)(nil),     // 55: lanpilot.v1.DeleteConfigDeviceRequest
-	(*DeleteConfigDeviceResponse)(nil),    // 56: lanpilot.v1.DeleteConfigDeviceResponse
-	(*ConfigDnsRecord)(nil),               // 57: lanpilot.v1.ConfigDnsRecord
-	(*ListConfigDnsRecordsRequest)(nil),   // 58: lanpilot.v1.ListConfigDnsRecordsRequest
-	(*ListConfigDnsRecordsResponse)(nil),  // 59: lanpilot.v1.ListConfigDnsRecordsResponse
-	(*UpsertConfigDnsRecordRequest)(nil),  // 60: lanpilot.v1.UpsertConfigDnsRecordRequest
-	(*UpsertConfigDnsRecordResponse)(nil), // 61: lanpilot.v1.UpsertConfigDnsRecordResponse
-	(*DeleteConfigDnsRecordRequest)(nil),  // 62: lanpilot.v1.DeleteConfigDnsRecordRequest
-	(*DeleteConfigDnsRecordResponse)(nil), // 63: lanpilot.v1.DeleteConfigDnsRecordResponse
-	(*NftablesSetStatus)(nil),             // 64: lanpilot.v1.NftablesSetStatus
-	(*ListNftablesSetsRequest)(nil),       // 65: lanpilot.v1.ListNftablesSetsRequest
-	(*ListNftablesSetsResponse)(nil),      // 66: lanpilot.v1.ListNftablesSetsResponse
-	(*ListOverridesRequest)(nil),          // 67: lanpilot.v1.ListOverridesRequest
-	(*ListOverridesResponse)(nil),         // 68: lanpilot.v1.ListOverridesResponse
-	(*CreateOverrideRequest)(nil),         // 69: lanpilot.v1.CreateOverrideRequest
-	(*CreateOverrideResponse)(nil),        // 70: lanpilot.v1.CreateOverrideResponse
-	(*DeleteOverrideRequest)(nil),         // 71: lanpilot.v1.DeleteOverrideRequest
-	(*DeleteOverrideResponse)(nil),        // 72: lanpilot.v1.DeleteOverrideResponse
-	(*TagSchedule)(nil),                   // 73: lanpilot.v1.TagSchedule
-	(*ListSchedulesRequest)(nil),          // 74: lanpilot.v1.ListSchedulesRequest
-	(*ListSchedulesResponse)(nil),         // 75: lanpilot.v1.ListSchedulesResponse
-	(*UpsertScheduleRequest)(nil),         // 76: lanpilot.v1.UpsertScheduleRequest
-	(*UpsertScheduleResponse)(nil),        // 77: lanpilot.v1.UpsertScheduleResponse
-	(*DeleteScheduleRequest)(nil),         // 78: lanpilot.v1.DeleteScheduleRequest
-	(*DeleteScheduleResponse)(nil),        // 79: lanpilot.v1.DeleteScheduleResponse
-	(*AuditEntry)(nil),                    // 80: lanpilot.v1.AuditEntry
-	(*ListAuditLogRequest)(nil),           // 81: lanpilot.v1.ListAuditLogRequest
-	(*ListAuditLogResponse)(nil),          // 82: lanpilot.v1.ListAuditLogResponse
-	nil,                                   // 83: lanpilot.v1.TimeSeriesQuery.MatchLabelsEntry
-	nil,                                   // 84: lanpilot.v1.TimeSeries.LabelsEntry
+	(*ListConfigDevicesRequest)(nil),      // 53: lanpilot.v1.ListConfigDevicesRequest
+	(*ListConfigDevicesResponse)(nil),     // 54: lanpilot.v1.ListConfigDevicesResponse
+	(*UpsertConfigDeviceRequest)(nil),     // 55: lanpilot.v1.UpsertConfigDeviceRequest
+	(*UpsertConfigDeviceResponse)(nil),    // 56: lanpilot.v1.UpsertConfigDeviceResponse
+	(*DeleteConfigDeviceRequest)(nil),     // 57: lanpilot.v1.DeleteConfigDeviceRequest
+	(*DeleteConfigDeviceResponse)(nil),    // 58: lanpilot.v1.DeleteConfigDeviceResponse
+	(*ConfigDnsRecord)(nil),               // 59: lanpilot.v1.ConfigDnsRecord
+	(*ListConfigDnsRecordsRequest)(nil),   // 60: lanpilot.v1.ListConfigDnsRecordsRequest
+	(*ListConfigDnsRecordsResponse)(nil),  // 61: lanpilot.v1.ListConfigDnsRecordsResponse
+	(*UpsertConfigDnsRecordRequest)(nil),  // 62: lanpilot.v1.UpsertConfigDnsRecordRequest
+	(*UpsertConfigDnsRecordResponse)(nil), // 63: lanpilot.v1.UpsertConfigDnsRecordResponse
+	(*DeleteConfigDnsRecordRequest)(nil),  // 64: lanpilot.v1.DeleteConfigDnsRecordRequest
+	(*DeleteConfigDnsRecordResponse)(nil), // 65: lanpilot.v1.DeleteConfigDnsRecordResponse
+	(*NftablesSetStatus)(nil),             // 66: lanpilot.v1.NftablesSetStatus
+	(*ListNftablesSetsRequest)(nil),       // 67: lanpilot.v1.ListNftablesSetsRequest
+	(*ListNftablesSetsResponse)(nil),      // 68: lanpilot.v1.ListNftablesSetsResponse
+	(*ListOverridesRequest)(nil),          // 69: lanpilot.v1.ListOverridesRequest
+	(*ListOverridesResponse)(nil),         // 70: lanpilot.v1.ListOverridesResponse
+	(*CreateOverrideRequest)(nil),         // 71: lanpilot.v1.CreateOverrideRequest
+	(*CreateOverrideResponse)(nil),        // 72: lanpilot.v1.CreateOverrideResponse
+	(*DeleteOverrideRequest)(nil),         // 73: lanpilot.v1.DeleteOverrideRequest
+	(*DeleteOverrideResponse)(nil),        // 74: lanpilot.v1.DeleteOverrideResponse
+	(*TagSchedule)(nil),                   // 75: lanpilot.v1.TagSchedule
+	(*ListSchedulesRequest)(nil),          // 76: lanpilot.v1.ListSchedulesRequest
+	(*ListSchedulesResponse)(nil),         // 77: lanpilot.v1.ListSchedulesResponse
+	(*UpsertScheduleRequest)(nil),         // 78: lanpilot.v1.UpsertScheduleRequest
+	(*UpsertScheduleResponse)(nil),        // 79: lanpilot.v1.UpsertScheduleResponse
+	(*DeleteScheduleRequest)(nil),         // 80: lanpilot.v1.DeleteScheduleRequest
+	(*DeleteScheduleResponse)(nil),        // 81: lanpilot.v1.DeleteScheduleResponse
+	(*AuditEntry)(nil),                    // 82: lanpilot.v1.AuditEntry
+	(*ListAuditLogRequest)(nil),           // 83: lanpilot.v1.ListAuditLogRequest
+	(*ListAuditLogResponse)(nil),          // 84: lanpilot.v1.ListAuditLogResponse
+	nil,                                   // 85: lanpilot.v1.TimeSeriesQuery.MatchLabelsEntry
+	nil,                                   // 86: lanpilot.v1.TimeSeries.LabelsEntry
 }
 var file_lanpilot_v1_lanpilot_proto_depIdxs = []int32{
 	6,  // 0: lanpilot.v1.ProtocolTraffic.traffic:type_name -> lanpilot.v1.DirectionalTraffic
@@ -6107,99 +6170,102 @@ var file_lanpilot_v1_lanpilot_proto_depIdxs = []int32{
 	6,  // 23: lanpilot.v1.LiveStatsResponse.total:type_name -> lanpilot.v1.DirectionalTraffic
 	6,  // 24: lanpilot.v1.LiveStatsResponse.wan:type_name -> lanpilot.v1.DirectionalTraffic
 	6,  // 25: lanpilot.v1.LiveStatsResponse.lan:type_name -> lanpilot.v1.DirectionalTraffic
-	83, // 26: lanpilot.v1.TimeSeriesQuery.match_labels:type_name -> lanpilot.v1.TimeSeriesQuery.MatchLabelsEntry
+	85, // 26: lanpilot.v1.TimeSeriesQuery.match_labels:type_name -> lanpilot.v1.TimeSeriesQuery.MatchLabelsEntry
 	42, // 27: lanpilot.v1.QueryTimeSeriesRequest.queries:type_name -> lanpilot.v1.TimeSeriesQuery
-	84, // 28: lanpilot.v1.TimeSeries.labels:type_name -> lanpilot.v1.TimeSeries.LabelsEntry
+	86, // 28: lanpilot.v1.TimeSeries.labels:type_name -> lanpilot.v1.TimeSeries.LabelsEntry
 	44, // 29: lanpilot.v1.TimeSeries.points:type_name -> lanpilot.v1.TimeSeriesPoint
 	45, // 30: lanpilot.v1.QueryTimeSeriesResponse.series:type_name -> lanpilot.v1.TimeSeries
 	48, // 31: lanpilot.v1.GetDDNSStatusResponse.history:type_name -> lanpilot.v1.DDNSHistoryRecord
 	49, // 32: lanpilot.v1.SyncDDNSResponse.status:type_name -> lanpilot.v1.GetDDNSStatusResponse
-	52, // 33: lanpilot.v1.UpsertConfigDeviceRequest.device:type_name -> lanpilot.v1.ConfigDevice
-	52, // 34: lanpilot.v1.UpsertConfigDeviceResponse.device:type_name -> lanpilot.v1.ConfigDevice
-	26, // 35: lanpilot.v1.UpsertConfigDeviceResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	26, // 36: lanpilot.v1.DeleteConfigDeviceResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	57, // 37: lanpilot.v1.ListConfigDnsRecordsResponse.records:type_name -> lanpilot.v1.ConfigDnsRecord
-	57, // 38: lanpilot.v1.UpsertConfigDnsRecordRequest.record:type_name -> lanpilot.v1.ConfigDnsRecord
-	57, // 39: lanpilot.v1.UpsertConfigDnsRecordResponse.record:type_name -> lanpilot.v1.ConfigDnsRecord
-	26, // 40: lanpilot.v1.UpsertConfigDnsRecordResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	26, // 41: lanpilot.v1.DeleteConfigDnsRecordResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	64, // 42: lanpilot.v1.ListNftablesSetsResponse.sets:type_name -> lanpilot.v1.NftablesSetStatus
-	26, // 43: lanpilot.v1.ListNftablesSetsResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	18, // 44: lanpilot.v1.ListOverridesResponse.overrides:type_name -> lanpilot.v1.DeviceOverride
-	18, // 45: lanpilot.v1.CreateOverrideResponse.override:type_name -> lanpilot.v1.DeviceOverride
-	26, // 46: lanpilot.v1.CreateOverrideResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	26, // 47: lanpilot.v1.DeleteOverrideResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	73, // 48: lanpilot.v1.ListSchedulesResponse.schedules:type_name -> lanpilot.v1.TagSchedule
-	73, // 49: lanpilot.v1.UpsertScheduleRequest.schedule:type_name -> lanpilot.v1.TagSchedule
-	73, // 50: lanpilot.v1.UpsertScheduleResponse.schedule:type_name -> lanpilot.v1.TagSchedule
-	26, // 51: lanpilot.v1.UpsertScheduleResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	26, // 52: lanpilot.v1.DeleteScheduleResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
-	80, // 53: lanpilot.v1.ListAuditLogResponse.entries:type_name -> lanpilot.v1.AuditEntry
-	0,  // 54: lanpilot.v1.LanpilotService.GetAuthStatus:input_type -> lanpilot.v1.GetAuthStatusRequest
-	2,  // 55: lanpilot.v1.LanpilotService.Login:input_type -> lanpilot.v1.LoginRequest
-	4,  // 56: lanpilot.v1.LanpilotService.Logout:input_type -> lanpilot.v1.LogoutRequest
-	13, // 57: lanpilot.v1.LanpilotService.GetOverview:input_type -> lanpilot.v1.GetOverviewRequest
-	15, // 58: lanpilot.v1.LanpilotService.ListDevices:input_type -> lanpilot.v1.ListDevicesRequest
-	21, // 59: lanpilot.v1.LanpilotService.GetInternetHealth:input_type -> lanpilot.v1.GetInternetHealthRequest
-	27, // 60: lanpilot.v1.LanpilotService.GetSystemHealth:input_type -> lanpilot.v1.GetSystemHealthRequest
-	29, // 61: lanpilot.v1.LanpilotService.ReloadConfig:input_type -> lanpilot.v1.ReloadConfigRequest
-	32, // 62: lanpilot.v1.LanpilotService.ListDhcpLeases:input_type -> lanpilot.v1.ListDhcpLeasesRequest
-	35, // 63: lanpilot.v1.LanpilotService.ListConnections:input_type -> lanpilot.v1.ListConnectionsRequest
-	38, // 64: lanpilot.v1.LanpilotService.GetTailscaleStatus:input_type -> lanpilot.v1.GetTailscaleStatusRequest
-	40, // 65: lanpilot.v1.LanpilotService.StreamLiveStats:input_type -> lanpilot.v1.StreamLiveStatsRequest
-	43, // 66: lanpilot.v1.LanpilotService.QueryTimeSeries:input_type -> lanpilot.v1.QueryTimeSeriesRequest
-	9,  // 67: lanpilot.v1.LanpilotService.PingDevice:input_type -> lanpilot.v1.PingDeviceRequest
-	11, // 68: lanpilot.v1.LanpilotService.WakeOnLan:input_type -> lanpilot.v1.WakeOnLanRequest
-	47, // 69: lanpilot.v1.LanpilotService.GetDDNSStatus:input_type -> lanpilot.v1.GetDDNSStatusRequest
-	50, // 70: lanpilot.v1.LanpilotService.SyncDDNS:input_type -> lanpilot.v1.SyncDDNSRequest
-	53, // 71: lanpilot.v1.LanpilotService.UpsertConfigDevice:input_type -> lanpilot.v1.UpsertConfigDeviceRequest
-	55, // 72: lanpilot.v1.LanpilotService.DeleteConfigDevice:input_type -> lanpilot.v1.DeleteConfigDeviceRequest
-	58, // 73: lanpilot.v1.LanpilotService.ListConfigDnsRecords:input_type -> lanpilot.v1.ListConfigDnsRecordsRequest
-	60, // 74: lanpilot.v1.LanpilotService.UpsertConfigDnsRecord:input_type -> lanpilot.v1.UpsertConfigDnsRecordRequest
-	62, // 75: lanpilot.v1.LanpilotService.DeleteConfigDnsRecord:input_type -> lanpilot.v1.DeleteConfigDnsRecordRequest
-	65, // 76: lanpilot.v1.LanpilotService.ListNftablesSets:input_type -> lanpilot.v1.ListNftablesSetsRequest
-	67, // 77: lanpilot.v1.LanpilotService.ListOverrides:input_type -> lanpilot.v1.ListOverridesRequest
-	69, // 78: lanpilot.v1.LanpilotService.CreateOverride:input_type -> lanpilot.v1.CreateOverrideRequest
-	71, // 79: lanpilot.v1.LanpilotService.DeleteOverride:input_type -> lanpilot.v1.DeleteOverrideRequest
-	74, // 80: lanpilot.v1.LanpilotService.ListSchedules:input_type -> lanpilot.v1.ListSchedulesRequest
-	76, // 81: lanpilot.v1.LanpilotService.UpsertSchedule:input_type -> lanpilot.v1.UpsertScheduleRequest
-	78, // 82: lanpilot.v1.LanpilotService.DeleteSchedule:input_type -> lanpilot.v1.DeleteScheduleRequest
-	81, // 83: lanpilot.v1.LanpilotService.ListAuditLog:input_type -> lanpilot.v1.ListAuditLogRequest
-	1,  // 84: lanpilot.v1.LanpilotService.GetAuthStatus:output_type -> lanpilot.v1.GetAuthStatusResponse
-	3,  // 85: lanpilot.v1.LanpilotService.Login:output_type -> lanpilot.v1.LoginResponse
-	5,  // 86: lanpilot.v1.LanpilotService.Logout:output_type -> lanpilot.v1.LogoutResponse
-	14, // 87: lanpilot.v1.LanpilotService.GetOverview:output_type -> lanpilot.v1.GetOverviewResponse
-	20, // 88: lanpilot.v1.LanpilotService.ListDevices:output_type -> lanpilot.v1.ListDevicesResponse
-	24, // 89: lanpilot.v1.LanpilotService.GetInternetHealth:output_type -> lanpilot.v1.GetInternetHealthResponse
-	28, // 90: lanpilot.v1.LanpilotService.GetSystemHealth:output_type -> lanpilot.v1.GetSystemHealthResponse
-	30, // 91: lanpilot.v1.LanpilotService.ReloadConfig:output_type -> lanpilot.v1.ReloadConfigResponse
-	33, // 92: lanpilot.v1.LanpilotService.ListDhcpLeases:output_type -> lanpilot.v1.ListDhcpLeasesResponse
-	36, // 93: lanpilot.v1.LanpilotService.ListConnections:output_type -> lanpilot.v1.ListConnectionsResponse
-	39, // 94: lanpilot.v1.LanpilotService.GetTailscaleStatus:output_type -> lanpilot.v1.GetTailscaleStatusResponse
-	41, // 95: lanpilot.v1.LanpilotService.StreamLiveStats:output_type -> lanpilot.v1.LiveStatsResponse
-	46, // 96: lanpilot.v1.LanpilotService.QueryTimeSeries:output_type -> lanpilot.v1.QueryTimeSeriesResponse
-	10, // 97: lanpilot.v1.LanpilotService.PingDevice:output_type -> lanpilot.v1.PingDeviceResponse
-	12, // 98: lanpilot.v1.LanpilotService.WakeOnLan:output_type -> lanpilot.v1.WakeOnLanResponse
-	49, // 99: lanpilot.v1.LanpilotService.GetDDNSStatus:output_type -> lanpilot.v1.GetDDNSStatusResponse
-	51, // 100: lanpilot.v1.LanpilotService.SyncDDNS:output_type -> lanpilot.v1.SyncDDNSResponse
-	54, // 101: lanpilot.v1.LanpilotService.UpsertConfigDevice:output_type -> lanpilot.v1.UpsertConfigDeviceResponse
-	56, // 102: lanpilot.v1.LanpilotService.DeleteConfigDevice:output_type -> lanpilot.v1.DeleteConfigDeviceResponse
-	59, // 103: lanpilot.v1.LanpilotService.ListConfigDnsRecords:output_type -> lanpilot.v1.ListConfigDnsRecordsResponse
-	61, // 104: lanpilot.v1.LanpilotService.UpsertConfigDnsRecord:output_type -> lanpilot.v1.UpsertConfigDnsRecordResponse
-	63, // 105: lanpilot.v1.LanpilotService.DeleteConfigDnsRecord:output_type -> lanpilot.v1.DeleteConfigDnsRecordResponse
-	66, // 106: lanpilot.v1.LanpilotService.ListNftablesSets:output_type -> lanpilot.v1.ListNftablesSetsResponse
-	68, // 107: lanpilot.v1.LanpilotService.ListOverrides:output_type -> lanpilot.v1.ListOverridesResponse
-	70, // 108: lanpilot.v1.LanpilotService.CreateOverride:output_type -> lanpilot.v1.CreateOverrideResponse
-	72, // 109: lanpilot.v1.LanpilotService.DeleteOverride:output_type -> lanpilot.v1.DeleteOverrideResponse
-	75, // 110: lanpilot.v1.LanpilotService.ListSchedules:output_type -> lanpilot.v1.ListSchedulesResponse
-	77, // 111: lanpilot.v1.LanpilotService.UpsertSchedule:output_type -> lanpilot.v1.UpsertScheduleResponse
-	79, // 112: lanpilot.v1.LanpilotService.DeleteSchedule:output_type -> lanpilot.v1.DeleteScheduleResponse
-	82, // 113: lanpilot.v1.LanpilotService.ListAuditLog:output_type -> lanpilot.v1.ListAuditLogResponse
-	84, // [84:114] is the sub-list for method output_type
-	54, // [54:84] is the sub-list for method input_type
-	54, // [54:54] is the sub-list for extension type_name
-	54, // [54:54] is the sub-list for extension extendee
-	0,  // [0:54] is the sub-list for field type_name
+	52, // 33: lanpilot.v1.ListConfigDevicesResponse.devices:type_name -> lanpilot.v1.ConfigDevice
+	52, // 34: lanpilot.v1.UpsertConfigDeviceRequest.device:type_name -> lanpilot.v1.ConfigDevice
+	52, // 35: lanpilot.v1.UpsertConfigDeviceResponse.device:type_name -> lanpilot.v1.ConfigDevice
+	26, // 36: lanpilot.v1.UpsertConfigDeviceResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	26, // 37: lanpilot.v1.DeleteConfigDeviceResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	59, // 38: lanpilot.v1.ListConfigDnsRecordsResponse.records:type_name -> lanpilot.v1.ConfigDnsRecord
+	59, // 39: lanpilot.v1.UpsertConfigDnsRecordRequest.record:type_name -> lanpilot.v1.ConfigDnsRecord
+	59, // 40: lanpilot.v1.UpsertConfigDnsRecordResponse.record:type_name -> lanpilot.v1.ConfigDnsRecord
+	26, // 41: lanpilot.v1.UpsertConfigDnsRecordResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	26, // 42: lanpilot.v1.DeleteConfigDnsRecordResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	66, // 43: lanpilot.v1.ListNftablesSetsResponse.sets:type_name -> lanpilot.v1.NftablesSetStatus
+	26, // 44: lanpilot.v1.ListNftablesSetsResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	18, // 45: lanpilot.v1.ListOverridesResponse.overrides:type_name -> lanpilot.v1.DeviceOverride
+	18, // 46: lanpilot.v1.CreateOverrideResponse.override:type_name -> lanpilot.v1.DeviceOverride
+	26, // 47: lanpilot.v1.CreateOverrideResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	26, // 48: lanpilot.v1.DeleteOverrideResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	75, // 49: lanpilot.v1.ListSchedulesResponse.schedules:type_name -> lanpilot.v1.TagSchedule
+	75, // 50: lanpilot.v1.UpsertScheduleRequest.schedule:type_name -> lanpilot.v1.TagSchedule
+	75, // 51: lanpilot.v1.UpsertScheduleResponse.schedule:type_name -> lanpilot.v1.TagSchedule
+	26, // 52: lanpilot.v1.UpsertScheduleResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	26, // 53: lanpilot.v1.DeleteScheduleResponse.reload_status:type_name -> lanpilot.v1.ReloadStatus
+	82, // 54: lanpilot.v1.ListAuditLogResponse.entries:type_name -> lanpilot.v1.AuditEntry
+	0,  // 55: lanpilot.v1.LanpilotService.GetAuthStatus:input_type -> lanpilot.v1.GetAuthStatusRequest
+	2,  // 56: lanpilot.v1.LanpilotService.Login:input_type -> lanpilot.v1.LoginRequest
+	4,  // 57: lanpilot.v1.LanpilotService.Logout:input_type -> lanpilot.v1.LogoutRequest
+	13, // 58: lanpilot.v1.LanpilotService.GetOverview:input_type -> lanpilot.v1.GetOverviewRequest
+	15, // 59: lanpilot.v1.LanpilotService.ListDevices:input_type -> lanpilot.v1.ListDevicesRequest
+	21, // 60: lanpilot.v1.LanpilotService.GetInternetHealth:input_type -> lanpilot.v1.GetInternetHealthRequest
+	27, // 61: lanpilot.v1.LanpilotService.GetSystemHealth:input_type -> lanpilot.v1.GetSystemHealthRequest
+	29, // 62: lanpilot.v1.LanpilotService.ReloadConfig:input_type -> lanpilot.v1.ReloadConfigRequest
+	32, // 63: lanpilot.v1.LanpilotService.ListDhcpLeases:input_type -> lanpilot.v1.ListDhcpLeasesRequest
+	35, // 64: lanpilot.v1.LanpilotService.ListConnections:input_type -> lanpilot.v1.ListConnectionsRequest
+	38, // 65: lanpilot.v1.LanpilotService.GetTailscaleStatus:input_type -> lanpilot.v1.GetTailscaleStatusRequest
+	40, // 66: lanpilot.v1.LanpilotService.StreamLiveStats:input_type -> lanpilot.v1.StreamLiveStatsRequest
+	43, // 67: lanpilot.v1.LanpilotService.QueryTimeSeries:input_type -> lanpilot.v1.QueryTimeSeriesRequest
+	9,  // 68: lanpilot.v1.LanpilotService.PingDevice:input_type -> lanpilot.v1.PingDeviceRequest
+	11, // 69: lanpilot.v1.LanpilotService.WakeOnLan:input_type -> lanpilot.v1.WakeOnLanRequest
+	47, // 70: lanpilot.v1.LanpilotService.GetDDNSStatus:input_type -> lanpilot.v1.GetDDNSStatusRequest
+	50, // 71: lanpilot.v1.LanpilotService.SyncDDNS:input_type -> lanpilot.v1.SyncDDNSRequest
+	53, // 72: lanpilot.v1.LanpilotService.ListConfigDevices:input_type -> lanpilot.v1.ListConfigDevicesRequest
+	55, // 73: lanpilot.v1.LanpilotService.UpsertConfigDevice:input_type -> lanpilot.v1.UpsertConfigDeviceRequest
+	57, // 74: lanpilot.v1.LanpilotService.DeleteConfigDevice:input_type -> lanpilot.v1.DeleteConfigDeviceRequest
+	60, // 75: lanpilot.v1.LanpilotService.ListConfigDnsRecords:input_type -> lanpilot.v1.ListConfigDnsRecordsRequest
+	62, // 76: lanpilot.v1.LanpilotService.UpsertConfigDnsRecord:input_type -> lanpilot.v1.UpsertConfigDnsRecordRequest
+	64, // 77: lanpilot.v1.LanpilotService.DeleteConfigDnsRecord:input_type -> lanpilot.v1.DeleteConfigDnsRecordRequest
+	67, // 78: lanpilot.v1.LanpilotService.ListNftablesSets:input_type -> lanpilot.v1.ListNftablesSetsRequest
+	69, // 79: lanpilot.v1.LanpilotService.ListOverrides:input_type -> lanpilot.v1.ListOverridesRequest
+	71, // 80: lanpilot.v1.LanpilotService.CreateOverride:input_type -> lanpilot.v1.CreateOverrideRequest
+	73, // 81: lanpilot.v1.LanpilotService.DeleteOverride:input_type -> lanpilot.v1.DeleteOverrideRequest
+	76, // 82: lanpilot.v1.LanpilotService.ListSchedules:input_type -> lanpilot.v1.ListSchedulesRequest
+	78, // 83: lanpilot.v1.LanpilotService.UpsertSchedule:input_type -> lanpilot.v1.UpsertScheduleRequest
+	80, // 84: lanpilot.v1.LanpilotService.DeleteSchedule:input_type -> lanpilot.v1.DeleteScheduleRequest
+	83, // 85: lanpilot.v1.LanpilotService.ListAuditLog:input_type -> lanpilot.v1.ListAuditLogRequest
+	1,  // 86: lanpilot.v1.LanpilotService.GetAuthStatus:output_type -> lanpilot.v1.GetAuthStatusResponse
+	3,  // 87: lanpilot.v1.LanpilotService.Login:output_type -> lanpilot.v1.LoginResponse
+	5,  // 88: lanpilot.v1.LanpilotService.Logout:output_type -> lanpilot.v1.LogoutResponse
+	14, // 89: lanpilot.v1.LanpilotService.GetOverview:output_type -> lanpilot.v1.GetOverviewResponse
+	20, // 90: lanpilot.v1.LanpilotService.ListDevices:output_type -> lanpilot.v1.ListDevicesResponse
+	24, // 91: lanpilot.v1.LanpilotService.GetInternetHealth:output_type -> lanpilot.v1.GetInternetHealthResponse
+	28, // 92: lanpilot.v1.LanpilotService.GetSystemHealth:output_type -> lanpilot.v1.GetSystemHealthResponse
+	30, // 93: lanpilot.v1.LanpilotService.ReloadConfig:output_type -> lanpilot.v1.ReloadConfigResponse
+	33, // 94: lanpilot.v1.LanpilotService.ListDhcpLeases:output_type -> lanpilot.v1.ListDhcpLeasesResponse
+	36, // 95: lanpilot.v1.LanpilotService.ListConnections:output_type -> lanpilot.v1.ListConnectionsResponse
+	39, // 96: lanpilot.v1.LanpilotService.GetTailscaleStatus:output_type -> lanpilot.v1.GetTailscaleStatusResponse
+	41, // 97: lanpilot.v1.LanpilotService.StreamLiveStats:output_type -> lanpilot.v1.LiveStatsResponse
+	46, // 98: lanpilot.v1.LanpilotService.QueryTimeSeries:output_type -> lanpilot.v1.QueryTimeSeriesResponse
+	10, // 99: lanpilot.v1.LanpilotService.PingDevice:output_type -> lanpilot.v1.PingDeviceResponse
+	12, // 100: lanpilot.v1.LanpilotService.WakeOnLan:output_type -> lanpilot.v1.WakeOnLanResponse
+	49, // 101: lanpilot.v1.LanpilotService.GetDDNSStatus:output_type -> lanpilot.v1.GetDDNSStatusResponse
+	51, // 102: lanpilot.v1.LanpilotService.SyncDDNS:output_type -> lanpilot.v1.SyncDDNSResponse
+	54, // 103: lanpilot.v1.LanpilotService.ListConfigDevices:output_type -> lanpilot.v1.ListConfigDevicesResponse
+	56, // 104: lanpilot.v1.LanpilotService.UpsertConfigDevice:output_type -> lanpilot.v1.UpsertConfigDeviceResponse
+	58, // 105: lanpilot.v1.LanpilotService.DeleteConfigDevice:output_type -> lanpilot.v1.DeleteConfigDeviceResponse
+	61, // 106: lanpilot.v1.LanpilotService.ListConfigDnsRecords:output_type -> lanpilot.v1.ListConfigDnsRecordsResponse
+	63, // 107: lanpilot.v1.LanpilotService.UpsertConfigDnsRecord:output_type -> lanpilot.v1.UpsertConfigDnsRecordResponse
+	65, // 108: lanpilot.v1.LanpilotService.DeleteConfigDnsRecord:output_type -> lanpilot.v1.DeleteConfigDnsRecordResponse
+	68, // 109: lanpilot.v1.LanpilotService.ListNftablesSets:output_type -> lanpilot.v1.ListNftablesSetsResponse
+	70, // 110: lanpilot.v1.LanpilotService.ListOverrides:output_type -> lanpilot.v1.ListOverridesResponse
+	72, // 111: lanpilot.v1.LanpilotService.CreateOverride:output_type -> lanpilot.v1.CreateOverrideResponse
+	74, // 112: lanpilot.v1.LanpilotService.DeleteOverride:output_type -> lanpilot.v1.DeleteOverrideResponse
+	77, // 113: lanpilot.v1.LanpilotService.ListSchedules:output_type -> lanpilot.v1.ListSchedulesResponse
+	79, // 114: lanpilot.v1.LanpilotService.UpsertSchedule:output_type -> lanpilot.v1.UpsertScheduleResponse
+	81, // 115: lanpilot.v1.LanpilotService.DeleteSchedule:output_type -> lanpilot.v1.DeleteScheduleResponse
+	84, // 116: lanpilot.v1.LanpilotService.ListAuditLog:output_type -> lanpilot.v1.ListAuditLogResponse
+	86, // [86:117] is the sub-list for method output_type
+	55, // [55:86] is the sub-list for method input_type
+	55, // [55:55] is the sub-list for extension type_name
+	55, // [55:55] is the sub-list for extension extendee
+	0,  // [0:55] is the sub-list for field type_name
 }
 
 func init() { file_lanpilot_v1_lanpilot_proto_init() }
@@ -6207,13 +6273,14 @@ func file_lanpilot_v1_lanpilot_proto_init() {
 	if File_lanpilot_v1_lanpilot_proto != nil {
 		return
 	}
+	file_lanpilot_v1_lanpilot_proto_msgTypes[26].OneofWrappers = []any{}
 	type x struct{}
 	out := protoimpl.TypeBuilder{
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_lanpilot_v1_lanpilot_proto_rawDesc), len(file_lanpilot_v1_lanpilot_proto_rawDesc)),
 			NumEnums:      0,
-			NumMessages:   85,
+			NumMessages:   87,
 			NumExtensions: 0,
 			NumServices:   1,
 		},

@@ -82,6 +82,9 @@ const (
 	// LanpilotServiceSyncDDNSProcedure is the fully-qualified name of the LanpilotService's SyncDDNS
 	// RPC.
 	LanpilotServiceSyncDDNSProcedure = "/lanpilot.v1.LanpilotService/SyncDDNS"
+	// LanpilotServiceListConfigDevicesProcedure is the fully-qualified name of the LanpilotService's
+	// ListConfigDevices RPC.
+	LanpilotServiceListConfigDevicesProcedure = "/lanpilot.v1.LanpilotService/ListConfigDevices"
 	// LanpilotServiceUpsertConfigDeviceProcedure is the fully-qualified name of the LanpilotService's
 	// UpsertConfigDevice RPC.
 	LanpilotServiceUpsertConfigDeviceProcedure = "/lanpilot.v1.LanpilotService/UpsertConfigDevice"
@@ -157,6 +160,8 @@ type LanpilotServiceClient interface {
 	GetDDNSStatus(context.Context, *connect.Request[v1.GetDDNSStatusRequest]) (*connect.Response[v1.GetDDNSStatusResponse], error)
 	// Trigger an immediate dynamic DNS synchronization.
 	SyncDDNS(context.Context, *connect.Request[v1.SyncDDNSRequest]) (*connect.Response[v1.SyncDDNSResponse], error)
+	// List configured devices from devices.yaml
+	ListConfigDevices(context.Context, *connect.Request[v1.ListConfigDevicesRequest]) (*connect.Response[v1.ListConfigDevicesResponse], error)
 	// Create or update a configured device in devices.yaml
 	UpsertConfigDevice(context.Context, *connect.Request[v1.UpsertConfigDeviceRequest]) (*connect.Response[v1.UpsertConfigDeviceResponse], error)
 	// Delete a configured device from devices.yaml
@@ -294,6 +299,12 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(lanpilotServiceMethods.ByName("SyncDDNS")),
 			connect.WithClientOptions(opts...),
 		),
+		listConfigDevices: connect.NewClient[v1.ListConfigDevicesRequest, v1.ListConfigDevicesResponse](
+			httpClient,
+			baseURL+LanpilotServiceListConfigDevicesProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListConfigDevices")),
+			connect.WithClientOptions(opts...),
+		),
 		upsertConfigDevice: connect.NewClient[v1.UpsertConfigDeviceRequest, v1.UpsertConfigDeviceResponse](
 			httpClient,
 			baseURL+LanpilotServiceUpsertConfigDeviceProcedure,
@@ -394,6 +405,7 @@ type lanpilotServiceClient struct {
 	wakeOnLan             *connect.Client[v1.WakeOnLanRequest, v1.WakeOnLanResponse]
 	getDDNSStatus         *connect.Client[v1.GetDDNSStatusRequest, v1.GetDDNSStatusResponse]
 	syncDDNS              *connect.Client[v1.SyncDDNSRequest, v1.SyncDDNSResponse]
+	listConfigDevices     *connect.Client[v1.ListConfigDevicesRequest, v1.ListConfigDevicesResponse]
 	upsertConfigDevice    *connect.Client[v1.UpsertConfigDeviceRequest, v1.UpsertConfigDeviceResponse]
 	deleteConfigDevice    *connect.Client[v1.DeleteConfigDeviceRequest, v1.DeleteConfigDeviceResponse]
 	listConfigDnsRecords  *connect.Client[v1.ListConfigDnsRecordsRequest, v1.ListConfigDnsRecordsResponse]
@@ -492,6 +504,11 @@ func (c *lanpilotServiceClient) GetDDNSStatus(ctx context.Context, req *connect.
 // SyncDDNS calls lanpilot.v1.LanpilotService.SyncDDNS.
 func (c *lanpilotServiceClient) SyncDDNS(ctx context.Context, req *connect.Request[v1.SyncDDNSRequest]) (*connect.Response[v1.SyncDDNSResponse], error) {
 	return c.syncDDNS.CallUnary(ctx, req)
+}
+
+// ListConfigDevices calls lanpilot.v1.LanpilotService.ListConfigDevices.
+func (c *lanpilotServiceClient) ListConfigDevices(ctx context.Context, req *connect.Request[v1.ListConfigDevicesRequest]) (*connect.Response[v1.ListConfigDevicesResponse], error) {
+	return c.listConfigDevices.CallUnary(ctx, req)
 }
 
 // UpsertConfigDevice calls lanpilot.v1.LanpilotService.UpsertConfigDevice.
@@ -593,6 +610,8 @@ type LanpilotServiceHandler interface {
 	GetDDNSStatus(context.Context, *connect.Request[v1.GetDDNSStatusRequest]) (*connect.Response[v1.GetDDNSStatusResponse], error)
 	// Trigger an immediate dynamic DNS synchronization.
 	SyncDDNS(context.Context, *connect.Request[v1.SyncDDNSRequest]) (*connect.Response[v1.SyncDDNSResponse], error)
+	// List configured devices from devices.yaml
+	ListConfigDevices(context.Context, *connect.Request[v1.ListConfigDevicesRequest]) (*connect.Response[v1.ListConfigDevicesResponse], error)
 	// Create or update a configured device in devices.yaml
 	UpsertConfigDevice(context.Context, *connect.Request[v1.UpsertConfigDeviceRequest]) (*connect.Response[v1.UpsertConfigDeviceResponse], error)
 	// Delete a configured device from devices.yaml
@@ -726,6 +745,12 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 		connect.WithSchema(lanpilotServiceMethods.ByName("SyncDDNS")),
 		connect.WithHandlerOptions(opts...),
 	)
+	lanpilotServiceListConfigDevicesHandler := connect.NewUnaryHandler(
+		LanpilotServiceListConfigDevicesProcedure,
+		svc.ListConfigDevices,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListConfigDevices")),
+		connect.WithHandlerOptions(opts...),
+	)
 	lanpilotServiceUpsertConfigDeviceHandler := connect.NewUnaryHandler(
 		LanpilotServiceUpsertConfigDeviceProcedure,
 		svc.UpsertConfigDevice,
@@ -840,6 +865,8 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 			lanpilotServiceGetDDNSStatusHandler.ServeHTTP(w, r)
 		case LanpilotServiceSyncDDNSProcedure:
 			lanpilotServiceSyncDDNSHandler.ServeHTTP(w, r)
+		case LanpilotServiceListConfigDevicesProcedure:
+			lanpilotServiceListConfigDevicesHandler.ServeHTTP(w, r)
 		case LanpilotServiceUpsertConfigDeviceProcedure:
 			lanpilotServiceUpsertConfigDeviceHandler.ServeHTTP(w, r)
 		case LanpilotServiceDeleteConfigDeviceProcedure:
@@ -941,6 +968,10 @@ func (UnimplementedLanpilotServiceHandler) GetDDNSStatus(context.Context, *conne
 
 func (UnimplementedLanpilotServiceHandler) SyncDDNS(context.Context, *connect.Request[v1.SyncDDNSRequest]) (*connect.Response[v1.SyncDDNSResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.SyncDDNS is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListConfigDevices(context.Context, *connect.Request[v1.ListConfigDevicesRequest]) (*connect.Response[v1.ListConfigDevicesResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListConfigDevices is not implemented"))
 }
 
 func (UnimplementedLanpilotServiceHandler) UpsertConfigDevice(context.Context, *connect.Request[v1.UpsertConfigDeviceRequest]) (*connect.Response[v1.UpsertConfigDeviceResponse], error) {

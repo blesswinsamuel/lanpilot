@@ -52,6 +52,9 @@ service LanpilotService {
   // Trigger an immediate dynamic DNS synchronization.
   rpc SyncDDNS(SyncDDNSRequest) returns (SyncDDNSResponse);
 
+  // List configured devices from devices.yaml
+  rpc ListConfigDevices(ListConfigDevicesRequest) returns (ListConfigDevicesResponse);
+
   // Create or update a configured device in devices.yaml
   rpc UpsertConfigDevice(UpsertConfigDeviceRequest) returns (UpsertConfigDeviceResponse);
 
@@ -199,10 +202,7 @@ message ArpInfo {
 message DhcpLeaseInfo {
   string hostname = 1;
   string client_id = 2;
-  int64 valid_lifetime_seconds = 3;
-  int64 expire_unix = 4;
-  int64 subnet_id = 5;
-  int64 state = 6;
+  int64 expire_unix = 3;
 }
 
 message DeviceOverride {
@@ -235,19 +235,18 @@ message Device {
   repeated PeerTraffic peers = 13;
   string vendor = 14;
 
-  bool is_known = 15;
-  DhcpLeaseInfo dhcp_lease = 16;
+  DhcpLeaseInfo dhcp_lease = 15;
 
-  repeated string tags = 17;
-  string vlan = 18;
-  string config_name = 19;
-  string config_id = 20;
-  repeated string config_hostnames = 21;
-  bool is_configured = 22;
+  repeated string tags = 16;
+  string vlan = 17;
+  string config_name = 18;
+  string config_id = 19;
+  repeated string config_hostnames = 20;
+  bool is_configured = 21;
 
-  repeated string effective_tags = 23;
-  bool is_paused = 24;
-  repeated DeviceOverride active_overrides = 25;
+  repeated string effective_tags = 22;
+  bool is_paused = 23;
+  repeated DeviceOverride active_overrides = 24;
 }
 
 message ListDevicesResponse {
@@ -300,9 +299,9 @@ message InterfaceStatus {
 }
 
 message ReloadStatus {
-  bool dnsmasq_ok = 1;
+  optional bool dnsmasq_ok = 1;
   string dnsmasq_error = 2;
-  bool nftables_ok = 3;
+  optional bool nftables_ok = 3;
   string nftables_error = 4;
   int64 last_reload_unix = 5;
   string config_error = 6;
@@ -381,7 +380,6 @@ message ListConnectionsRequest {
 
 message ListConnectionsResponse {
   repeated ConnectionEntry connections = 1;
-  string error_message = 2;
 }
 
 // Tailscale
@@ -415,7 +413,7 @@ message GetTailscaleStatusResponse {
 // Streaming & TSDB
 
 message StreamLiveStatsRequest {
-  int32 interval_seconds = 1;
+  int32 interval_ms = 1;
 }
 
 message LiveStatsResponse {
@@ -511,8 +509,15 @@ message ConfigDevice {
   repeated string tags = 7;
 }
 
+message ListConfigDevicesRequest {}
+
+message ListConfigDevicesResponse {
+  repeated ConfigDevice devices = 1;
+}
+
 message UpsertConfigDeviceRequest {
   ConfigDevice device = 1;
+  string original_id = 2;
 }
 
 message UpsertConfigDeviceResponse {
@@ -543,6 +548,7 @@ message ListConfigDnsRecordsResponse {
 
 message UpsertConfigDnsRecordRequest {
   ConfigDnsRecord record = 1;
+  string original_name = 2;
 }
 
 message UpsertConfigDnsRecordResponse {
