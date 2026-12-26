@@ -34,7 +34,7 @@ jobs:
           docker build . -f Dockerfile.generate -t blesswinsamuel/lanpilot:generate
           cid="$(docker create blesswinsamuel/lanpilot:generate)"
           trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-          docker cp "$cid:/generated/." ./internal/lanpilot/
+          docker cp "$cid:/generated/." ./internal/collector/ebpf/
       - name: Go quality checks
         run: |
           go vet ./...

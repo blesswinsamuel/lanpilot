@@ -14,7 +14,7 @@
 
 buildGoApplication {
   pname = "lanpilot";
-  version = "2.1.0";
+  version = "3.0.0";
   pwd = ./.;
   src = ./.;
   modules = ./gomod2nix.toml;
