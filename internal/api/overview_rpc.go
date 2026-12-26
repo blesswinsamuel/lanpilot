@@ -5,48 +5,46 @@ import (
 	"errors"
 	"fmt"
 	"path/filepath"
-	"strings"
 	"time"
 
 	"connectrpc.com/connect"
 	lanpilotv1 "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1"
-	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
-	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
+	"github.com/blesswinsamuel/lanpilot/internal/collector/syshealth"
+	"github.com/blesswinsamuel/lanpilot/internal/sampler"
+	"github.com/blesswinsamuel/lanpilot/internal/store"
 )
 
 func (s *LanpilotService) GetOverview(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetOverviewRequest],
 ) (*connect.Response[lanpilotv1.GetOverviewResponse], error) {
-	var rates tsdb.LiveRates
-	if s.sampler != nil {
-		rates = s.sampler.GetLiveRates()
+	var rates sampler.LiveRates
+	if s.d.Sampler != nil {
+		rates = s.d.Sampler.GetLiveRates()
 	}
 	total, wan, lan := liveRatesToTraffic(rates)
 
-	from := req.Msg.FromUnix
-	to := req.Msg.ToUnix
+	from, to := req.Msg.FromUnix, req.Msg.ToUnix
 	if to <= 0 {
 		to = time.Now().Unix()
 	}
 	if from <= 0 {
 		from = to - 86400
 	}
-
-	if s.tsdbDB != nil {
-		if ovUsage, err := s.tsdbDB.GetOverviewUsageByPeriod(from, to); err == nil && ovUsage != nil {
-			total.DownloadBytes = ovUsage.TotalDownloadBytes
-			total.UploadBytes = ovUsage.TotalUploadBytes
-			wan.DownloadBytes = ovUsage.WanDownloadBytes
-			wan.UploadBytes = ovUsage.WanUploadBytes
-			lan.DownloadBytes = ovUsage.LanDownloadBytes
-			lan.UploadBytes = ovUsage.LanUploadBytes
+	if s.d.Store != nil {
+		if u, err := s.d.Store.GetOverviewUsage(from, to); err == nil {
+			wan.DownloadBytes = u.WanRxBytes
+			wan.UploadBytes = u.WanTxBytes
+			lan.DownloadBytes = u.LanRxBytes
+			lan.UploadBytes = u.LanTxBytes
+			total.DownloadBytes = u.WanRxBytes + u.LanRxBytes
+			total.UploadBytes = u.WanTxBytes + u.LanTxBytes
 		}
 	}
 
 	return connect.NewResponse(&lanpilotv1.GetOverviewResponse{
-		InterfaceName:           s.interfaceName,
-		LanSubnetCidr:           s.lanSubnetCIDR,
+		InterfaceName:           s.d.InterfaceName,
+		LanSubnetCidr:           s.d.LANSubnetCIDR,
 		InternetIsUp:            rates.InternetIsUp,
 		InternetLatencySeconds:  rates.InternetLatencySeconds,
 		InternetStatus:          rates.InternetStatus,
@@ -63,19 +61,19 @@ func (s *LanpilotService) GetInternetHealth(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetInternetHealthRequest],
 ) (*connect.Response[lanpilotv1.GetInternetHealthResponse], error) {
-	if s.internetChecker == nil {
+	if s.d.Checker == nil {
 		return nil, connect.NewError(connect.CodeUnavailable, errors.New("internet health checker not configured"))
 	}
-	health := s.internetChecker.GetOverallHealth()
-	rawResults := s.internetChecker.GetTargetResults()
-	var persistedOutages []tsdb.OutageRecord
-	if s.tsdbDB != nil {
-		persistedOutages, _ = s.tsdbDB.GetRecentOutages(25)
+	health := s.d.Checker.GetOverallHealth()
+	rawResults := s.d.Checker.GetTargetResults()
+	var persistedOutages []store.OutageRecord
+	if s.d.Store != nil {
+		persistedOutages, _ = s.d.Store.GetRecentOutages(25)
 	}
 
-	targets := make([]*lanpilotv1.TargetHealth, 0, len(rawResults))
-	for _, r := range rawResults {
-		targets = append(targets, &lanpilotv1.TargetHealth{
+	targets := make([]*lanpilotv1.TargetHealth, len(rawResults))
+	for i, r := range rawResults {
+		targets[i] = &lanpilotv1.TargetHealth{
 			Name:              r.Target.Name,
 			Target:            r.Target.Target,
 			ProbeType:         string(r.Target.Type),
@@ -88,23 +86,23 @@ func (s *LanpilotService) GetInternetHealth(
 			PacketLossRatio:   r.PacketLossRatio,
 			LastError:         r.LastError,
 			LastCheckedUnix:   r.Timestamp.Unix(),
-		})
+		}
 	}
 
-	outages := make([]*lanpilotv1.OutageRecord, 0, len(persistedOutages))
-	for _, o := range persistedOutages {
+	outages := make([]*lanpilotv1.OutageRecord, len(persistedOutages))
+	for i, o := range persistedOutages {
 		var endUnix int64
 		if !o.EndTime.IsZero() {
 			endUnix = o.EndTime.Unix()
 		}
-		outages = append(outages, &lanpilotv1.OutageRecord{
+		outages[i] = &lanpilotv1.OutageRecord{
 			Id:              o.ID,
 			StartUnix:       o.StartTime.Unix(),
 			EndUnix:         endUnix,
 			DurationSeconds: o.DurationSeconds,
 			Status:          o.Status,
 			Reason:          o.Reason,
-		})
+		}
 	}
 
 	return connect.NewResponse(&lanpilotv1.GetInternetHealthResponse{
@@ -123,10 +121,10 @@ func (s *LanpilotService) GetSystemHealth(
 	req *connect.Request[lanpilotv1.GetSystemHealthRequest],
 ) (*connect.Response[lanpilotv1.GetSystemHealthResponse], error) {
 	diskPath := "/"
-	if s.dbPath != "" && s.dbPath != ":memory:" {
-		diskPath = filepath.Dir(s.dbPath)
+	if s.d.DBPath != "" && s.d.DBPath != ":memory:" {
+		diskPath = filepath.Dir(s.d.DBPath)
 	}
-	sh := lanpilot.ReadSystemHealthCached(diskPath, 3*time.Second)
+	sh := syshealth.ReadSystemHealthCached(diskPath, 3*time.Second)
 
 	ifaces := make([]*lanpilotv1.InterfaceStatus, len(sh.Interfaces))
 	for i, ifc := range sh.Interfaces {
@@ -139,59 +137,39 @@ func (s *LanpilotService) GetSystemHealth(
 	}
 
 	var reloadProto *lanpilotv1.ReloadStatus
-	if s.networkMgr != nil {
-		reloadProto = reloadStatusToProto(s.networkMgr.GetReloadStatus())
+	if s.d.Policy != nil {
+		reloadProto = reloadStatusToProto(s.d.Policy.GetReloadStatus())
 	} else {
 		reloadProto = &lanpilotv1.ReloadStatus{
 			DnsmasqOk:     boolPtr(false),
-			DnsmasqError:  "network manager unavailable",
+			DnsmasqError:  "policy manager unavailable",
 			NftablesOk:    boolPtr(false),
-			NftablesError: "network manager unavailable",
+			NftablesError: "policy manager unavailable",
 		}
 	}
 
 	var unknownCount int32
-	if s.arpCollector != nil && s.networkMgr != nil {
-		cfgDevs := s.networkMgr.GetDevices()
-		cfgMACs := make(map[string]bool, len(cfgDevs))
-		cfgIPs := make(map[string]bool, len(cfgDevs))
-		for _, cd := range cfgDevs {
-			if cd.MAC != "" {
-				cfgMACs[strings.ToLower(cd.MAC)] = true
-			}
-			if cd.IP != "" {
-				cfgIPs[cd.IP] = true
-			}
-		}
-		seen := make(map[string]bool)
-		for _, d := range s.arpCollector.GetDevices() {
-			if !d.IsValid {
-				continue
-			}
-			mac := strings.ToLower(d.HWAddr)
-			if mac != "" && seen[mac] {
-				continue
-			}
-			if mac != "" {
-				seen[mac] = true
-			}
-			if !cfgMACs[mac] && !cfgIPs[d.IPAddr] {
-				unknownCount++
-			}
-		}
+	if s.d.Devices != nil {
+		unknownCount = s.d.Devices.CountUnknownOnline()
 	}
 
 	var activeOverrides int32
-	if s.tsdbDB != nil {
-		if ovs, err := s.tsdbDB.ListActiveOverrides(time.Now()); err == nil {
+	if s.d.Store != nil {
+		if ovs, err := s.d.Store.ListActiveOverrides(time.Now()); err == nil {
 			activeOverrides = int32(len(ovs))
 		}
 	}
 
 	var ddnsEnabled bool
 	var ddnsStatus string
-	if s.ddnsManager != nil {
-		ddnsEnabled, ddnsStatus = s.ddnsManager.GetSummary()
+	if s.d.DDNS != nil {
+		ddnsEnabled, ddnsStatus = s.d.DDNS.GetSummary()
+	}
+
+	notifyEnabled := s.d.Notifier != nil && s.d.Notifier.Enabled()
+	notifyFormat := ""
+	if notifyEnabled {
+		notifyFormat = s.d.Notifier.Format()
 	}
 
 	return connect.NewResponse(&lanpilotv1.GetSystemHealthResponse{
@@ -210,6 +188,8 @@ func (s *LanpilotService) GetSystemHealth(
 		ActiveOverridesCount: activeOverrides,
 		DdnsEnabled:          ddnsEnabled,
 		DdnsStatus:           ddnsStatus,
+		NotifyEnabled:        notifyEnabled,
+		NotifyFormat:         notifyFormat,
 	}), nil
 }
 
@@ -217,10 +197,10 @@ func (s *LanpilotService) ReloadConfig(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.ReloadConfigRequest],
 ) (*connect.Response[lanpilotv1.ReloadConfigResponse], error) {
-	if s.networkMgr == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("network manager not configured"))
+	if s.d.Policy == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("policy manager not configured"))
 	}
-	rs, err := s.networkMgr.ReloadNow()
+	rs, err := s.d.Policy.ReloadNow()
 	if err != nil {
 		s.recordAudit("reload_config", "system", "error: "+err.Error())
 	} else {
@@ -241,7 +221,7 @@ func (s *LanpilotService) StreamLiveStats(
 	req *connect.Request[lanpilotv1.StreamLiveStatsRequest],
 	stream *connect.ServerStream[lanpilotv1.LiveStatsResponse],
 ) error {
-	if s.sampler == nil {
+	if s.d.Sampler == nil {
 		return connect.NewError(connect.CodeUnavailable, errors.New("stats sampler not configured"))
 	}
 	interval := time.Duration(req.Msg.IntervalMs) * time.Millisecond
@@ -256,7 +236,7 @@ func (s *LanpilotService) StreamLiveStats(
 	defer ticker.Stop()
 
 	sendStats := func() error {
-		rates := s.sampler.GetLiveRates()
+		rates := s.d.Sampler.GetLiveRates()
 		total, wan, lan := liveRatesToTraffic(rates)
 		return stream.Send(&lanpilotv1.LiveStatsResponse{
 			TimestampUnix:           time.Now().Unix(),
@@ -271,7 +251,6 @@ func (s *LanpilotService) StreamLiveStats(
 			Lan:                     lan,
 		})
 	}
-
 	if err := sendStats(); err != nil {
 		return err
 	}
@@ -287,55 +266,254 @@ func (s *LanpilotService) StreamLiveStats(
 	}
 }
 
+// QueryTimeSeries maps typed exact-delta SQLite tables to the TimeSeries RPC response.
+// Bandwidth rates are computed accurately as bucket_bytes / bucket_seconds, fixing the
+// old EAV burst-averaging bug.
 func (s *LanpilotService) QueryTimeSeries(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.QueryTimeSeriesRequest],
 ) (*connect.Response[lanpilotv1.QueryTimeSeriesResponse], error) {
-	if s.tsdbDB == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("time-series database not configured"))
+	if s.d.Store == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("store not configured"))
 	}
 	if len(req.Msg.Queries) > 50 {
 		return nil, connect.NewError(connect.CodeInvalidArgument, fmt.Errorf("too many queries (max 50)"))
 	}
-	from := time.Unix(req.Msg.FromUnix, 0)
-	to := time.Unix(req.Msg.ToUnix, 0)
-	if req.Msg.ToUnix <= 0 {
-		to = time.Now()
+	toUnix := req.Msg.ToUnix
+	if toUnix <= 0 {
+		toUnix = time.Now().Unix()
 	}
-	if req.Msg.FromUnix <= 0 {
-		from = to.Add(-24 * time.Hour)
+	fromUnix := req.Msg.FromUnix
+	if fromUnix <= 0 {
+		fromUnix = toUnix - 86400
+	}
+	step := int(req.Msg.StepSeconds)
+
+	var series []*lanpilotv1.TimeSeries
+	var cachedRouter []store.RouterTrafficPoint
+	var loadedRouter bool
+	devCache := make(map[string][]store.DeviceTrafficPoint)
+
+	loadRouter := func() ([]store.RouterTrafficPoint, error) {
+		if !loadedRouter {
+			pts, err := s.d.Store.QueryRouterTraffic(fromUnix, toUnix, step)
+			if err != nil {
+				return nil, err
+			}
+			cachedRouter = pts
+			loadedRouter = true
+		}
+		return cachedRouter, nil
+	}
+	loadDevice := func(ip string) ([]store.DeviceTrafficPoint, error) {
+		if pts, ok := devCache[ip]; ok {
+			return pts, nil
+		}
+		pts, err := s.d.Store.QueryDeviceTraffic(ip, fromUnix, toUnix, step)
+		if err != nil {
+			return nil, err
+		}
+		devCache[ip] = pts
+		return pts, nil
 	}
 
-	queries := make([]tsdb.TimeSeriesQuerySpec, 0, len(req.Msg.Queries))
 	for _, q := range req.Msg.Queries {
-		queries = append(queries, tsdb.TimeSeriesQuerySpec{
-			MetricName:  q.MetricName,
-			MatchLabels: q.MatchLabels,
-		})
+		dir := q.MatchLabels["direction"]
+		switch q.MetricName {
+		case "wan_traffic_bytes_rate", "lan_traffic_bytes_rate", "traffic_bytes_rate",
+			"wan_traffic_packets_rate", "lan_traffic_packets_rate", "traffic_packets_rate":
+			pts, err := loadRouter()
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			out := make([]*lanpilotv1.TimeSeriesPoint, len(pts))
+			for i, p := range pts {
+				sec := float64(max(p.BucketSeconds, 1))
+				var val uint64
+				switch q.MetricName {
+				case "wan_traffic_bytes_rate":
+					if dir == "egress" {
+						val = p.WanTxBytes
+					} else {
+						val = p.WanRxBytes
+					}
+				case "lan_traffic_bytes_rate":
+					if dir == "egress" {
+						val = p.LanTxBytes
+					} else {
+						val = p.LanRxBytes
+					}
+				case "traffic_bytes_rate":
+					if dir == "egress" {
+						val = p.WanTxBytes + p.LanTxBytes
+					} else {
+						val = p.WanRxBytes + p.LanRxBytes
+					}
+				case "wan_traffic_packets_rate":
+					if dir == "egress" {
+						val = p.WanTxPackets
+					} else {
+						val = p.WanRxPackets
+					}
+				case "lan_traffic_packets_rate":
+					if dir == "egress" {
+						val = p.LanTxPackets
+					} else {
+						val = p.LanRxPackets
+					}
+				case "traffic_packets_rate":
+					if dir == "egress" {
+						val = p.WanTxPackets + p.LanTxPackets
+					} else {
+						val = p.WanRxPackets + p.LanRxPackets
+					}
+				}
+				v := float64(val) / sec
+				out[i] = &lanpilotv1.TimeSeriesPoint{TimestampUnix: p.TimestampUnix, Value: v, MinValue: v, MaxValue: v}
+			}
+			series = append(series, &lanpilotv1.TimeSeries{
+				MetricName: q.MetricName,
+				Labels:     map[string]string{"direction": dir},
+				Points:     out,
+			})
+
+		case "device_wan_bytes_rate", "device_lan_bytes_rate", "device_traffic_bytes_rate":
+			ip := q.MatchLabels["ip"]
+			pts, err := loadDevice(ip)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			out := make([]*lanpilotv1.TimeSeriesPoint, len(pts))
+			for i, p := range pts {
+				sec := float64(max(p.BucketSeconds, 1))
+				var val uint64
+				switch q.MetricName {
+				case "device_wan_bytes_rate":
+					if dir == "egress" {
+						val = p.WanTxBytes
+					} else {
+						val = p.WanRxBytes
+					}
+				case "device_lan_bytes_rate":
+					if dir == "egress" {
+						val = p.LanTxBytes
+					} else {
+						val = p.LanRxBytes
+					}
+				case "device_traffic_bytes_rate":
+					if dir == "egress" {
+						val = p.WanTxBytes + p.LanTxBytes
+					} else {
+						val = p.WanRxBytes + p.LanRxBytes
+					}
+				}
+				v := float64(val) / sec
+				out[i] = &lanpilotv1.TimeSeriesPoint{TimestampUnix: p.TimestampUnix, Value: v, MinValue: v, MaxValue: v}
+			}
+			series = append(series, &lanpilotv1.TimeSeries{
+				MetricName: q.MetricName,
+				Labels:     map[string]string{"ip": ip, "direction": dir},
+				Points:     out,
+			})
+
+		case "internet_status":
+			pts, err := s.d.Store.QueryInternetStatusSeries("status", fromUnix, toUnix, step)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			series = append(series, &lanpilotv1.TimeSeries{
+				MetricName: q.MetricName,
+				Labels:     map[string]string{},
+				Points:     statusPointsToProto(pts),
+			})
+
+		case "internet_latency_seconds", "internet_jitter_seconds", "internet_packet_loss_ratio":
+			field := "latency_seconds"
+			if q.MetricName == "internet_jitter_seconds" {
+				field = "jitter_seconds"
+			} else if q.MetricName == "internet_packet_loss_ratio" {
+				field = "loss_ratio"
+			}
+			target := q.MatchLabels["target"]
+			groups, err := s.d.Store.QueryTargetProbeSeries(field, target, fromUnix, toUnix, step)
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			for _, g := range groups {
+				series = append(series, &lanpilotv1.TimeSeries{
+					MetricName: q.MetricName,
+					Labels:     map[string]string{"target": g.Target, "type": g.ProbeType},
+					Points:     statusPointsToProto(g.Points),
+				})
+			}
+
+		case "connected_devices_count":
+			pts, err := loadRouter()
+			if err != nil {
+				return nil, connect.NewError(connect.CodeInternal, err)
+			}
+			out := make([]*lanpilotv1.TimeSeriesPoint, len(pts))
+			for i, p := range pts {
+				v := float64(p.ActiveDevices)
+				out[i] = &lanpilotv1.TimeSeriesPoint{TimestampUnix: p.TimestampUnix, Value: v, MinValue: v, MaxValue: v}
+			}
+			series = append(series, &lanpilotv1.TimeSeries{
+				MetricName: q.MetricName,
+				Labels:     map[string]string{},
+				Points:     out,
+			})
+		}
 	}
 
-	results, err := s.tsdbDB.QueryRanges(queries, from, to, int(req.Msg.StepSeconds))
+	return connect.NewResponse(&lanpilotv1.QueryTimeSeriesResponse{Series: series}), nil
+}
+
+func statusPointsToProto(pts []store.StatusSeriesPoint) []*lanpilotv1.TimeSeriesPoint {
+	out := make([]*lanpilotv1.TimeSeriesPoint, len(pts))
+	for i, p := range pts {
+		out[i] = &lanpilotv1.TimeSeriesPoint{
+			TimestampUnix: p.TimestampUnix,
+			Value:         p.Value,
+			MinValue:      p.MinValue,
+			MaxValue:      p.MaxValue,
+		}
+	}
+	return out
+}
+
+func (s *LanpilotService) GetTopTalkers(
+	ctx context.Context,
+	req *connect.Request[lanpilotv1.GetTopTalkersRequest],
+) (*connect.Response[lanpilotv1.GetTopTalkersResponse], error) {
+	if s.d.Store == nil {
+		return connect.NewResponse(&lanpilotv1.GetTopTalkersResponse{}), nil
+	}
+	toUnix := req.Msg.ToUnix
+	if toUnix <= 0 {
+		toUnix = time.Now().Unix()
+	}
+	fromUnix := req.Msg.FromUnix
+	if fromUnix <= 0 {
+		fromUnix = toUnix - 86400
+	}
+	raw, err := s.d.Store.GetTopTalkers(fromUnix, toUnix, int(req.Msg.Limit), req.Msg.WanOnly)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-
-	seriesList := make([]*lanpilotv1.TimeSeries, 0, len(results))
-	for _, res := range results {
-		points := make([]*lanpilotv1.TimeSeriesPoint, 0, len(res.Points))
-		for _, pt := range res.Points {
-			points = append(points, &lanpilotv1.TimeSeriesPoint{
-				TimestampUnix: pt.TimestampUnix,
-				Value:         pt.Value,
-				MinValue:      pt.MinValue,
-				MaxValue:      pt.MaxValue,
-			})
-		}
-		seriesList = append(seriesList, &lanpilotv1.TimeSeries{
-			MetricName: res.MetricName,
-			Labels:     res.Labels,
-			Points:     points,
-		})
+	var hostnames map[string]string
+	if s.d.Devices != nil {
+		hostnames = s.d.Devices.HostnameMap()
 	}
-
-	return connect.NewResponse(&lanpilotv1.QueryTimeSeriesResponse{Series: seriesList}), nil
+	out := make([]*lanpilotv1.TopTalker, len(raw))
+	for i, t := range raw {
+		out[i] = &lanpilotv1.TopTalker{
+			IpAddr:           t.IP,
+			Hostname:         hostnames[t.IP],
+			WanDownloadBytes: t.WanRxBytes,
+			WanUploadBytes:   t.WanTxBytes,
+			LanDownloadBytes: t.LanRxBytes,
+			LanUploadBytes:   t.LanTxBytes,
+		}
+	}
+	return connect.NewResponse(&lanpilotv1.GetTopTalkersResponse{Talkers: out}), nil
 }

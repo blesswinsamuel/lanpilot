@@ -7,29 +7,29 @@ import (
 
 	"connectrpc.com/connect"
 	lanpilotv1 "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1"
-	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
-	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/oui"
-	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
+	"github.com/blesswinsamuel/lanpilot/internal/collector/conntrack"
+	"github.com/blesswinsamuel/lanpilot/internal/collector/oui"
+	"github.com/blesswinsamuel/lanpilot/internal/collector/tailscale"
+	"github.com/blesswinsamuel/lanpilot/internal/policy"
 )
 
 func (s *LanpilotService) ListDhcpLeases(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.ListDhcpLeasesRequest],
 ) (*connect.Response[lanpilotv1.ListDhcpLeasesResponse], error) {
-	if s.dhcpReader == nil {
+	if s.d.DHCP == nil {
 		return connect.NewResponse(&lanpilotv1.ListDhcpLeasesResponse{}), nil
 	}
-	leases, err := s.dhcpReader.GetLeases()
+	leases, err := s.d.DHCP.GetLeases()
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-
-	var cfgDevs []networkmgr.Device
-	if s.networkMgr != nil {
-		cfgDevs = s.networkMgr.GetDevices()
+	var cfgDevs []policy.Device
+	if s.d.Policy != nil {
+		cfgDevs = s.d.Policy.GetDevices()
 	}
-	cfgByIP := make(map[string]networkmgr.Device, len(cfgDevs))
-	cfgByMAC := make(map[string]networkmgr.Device, len(cfgDevs))
+	cfgByIP := make(map[string]policy.Device, len(cfgDevs))
+	cfgByMAC := make(map[string]policy.Device, len(cfgDevs))
 	for _, cd := range cfgDevs {
 		if cd.IP != "" {
 			cfgByIP[cd.IP] = cd
@@ -41,7 +41,7 @@ func (s *LanpilotService) ListDhcpLeases(
 
 	out := make([]*lanpilotv1.DhcpLeaseEntry, 0, len(leases))
 	for _, l := range leases {
-		var matched *networkmgr.Device
+		var matched *policy.Device
 		if cd, ok := cfgByIP[l.IPAddr]; ok {
 			matched = &cd
 		} else if cd, ok := cfgByMAC[strings.ToLower(l.MACAddr)]; ok {
@@ -74,20 +74,14 @@ func (s *LanpilotService) ListConnections(
 	if limit > 1000 {
 		limit = 1000
 	}
-	raw, err := lanpilot.ReadConntrack("", req.Msg.IpFilter, req.Msg.Protocol, limit)
+	raw, err := conntrack.ReadConntrack("", req.Msg.IpFilter, req.Msg.Protocol, limit)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-
-	ipToName := make(map[string]string)
-	if s.networkMgr != nil {
-		for _, cd := range s.networkMgr.GetDevices() {
-			if cd.IP != "" && cd.Name != "" {
-				ipToName[cd.IP] = cd.Name
-			}
-		}
+	var hostnames map[string]string
+	if s.d.Devices != nil {
+		hostnames = s.d.Devices.HostnameMap()
 	}
-
 	out := make([]*lanpilotv1.ConnectionEntry, len(raw))
 	for i, c := range raw {
 		out[i] = &lanpilotv1.ConnectionEntry{
@@ -97,8 +91,8 @@ func (s *LanpilotService) ListConnections(
 			SrcPort:     int32(c.SrcPort),
 			DstIp:       c.DstIP,
 			DstPort:     int32(c.DstPort),
-			SrcHostname: ipToName[c.SrcIP],
-			DstHostname: ipToName[c.DstIP],
+			SrcHostname: hostnames[c.SrcIP],
+			DstHostname: hostnames[c.DstIP],
 			BytesSent:   c.BytesSent,
 			BytesRecv:   c.BytesRecv,
 			PacketsSent: c.PacketsSent,
@@ -113,8 +107,8 @@ func (s *LanpilotService) GetTailscaleStatus(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetTailscaleStatusRequest],
 ) (*connect.Response[lanpilotv1.GetTailscaleStatusResponse], error) {
-	st := lanpilot.GetTailscaleStatus(ctx)
-	convert := func(p *lanpilot.TailscalePeer) *lanpilotv1.TailscalePeer {
+	st := tailscale.GetTailscaleStatus(ctx)
+	convert := func(p *tailscale.TailscalePeer) *lanpilotv1.TailscalePeer {
 		if p == nil {
 			return nil
 		}
@@ -151,38 +145,30 @@ func (s *LanpilotService) ListConfigDnsRecords(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.ListConfigDnsRecordsRequest],
 ) (*connect.Response[lanpilotv1.ListConfigDnsRecordsResponse], error) {
-	if s.networkMgr == nil {
+	if s.d.Policy == nil {
 		return connect.NewResponse(&lanpilotv1.ListConfigDnsRecordsResponse{}), nil
 	}
-	recs := s.networkMgr.GetDnsRecords()
-	res := make([]*lanpilotv1.ConfigDnsRecord, len(recs))
+	recs := s.d.Policy.GetDnsRecords()
+	out := make([]*lanpilotv1.ConfigDnsRecord, len(recs))
 	for i, r := range recs {
-		res[i] = &lanpilotv1.ConfigDnsRecord{
-			Name:    r.Name,
-			Ip:      r.IP,
-			Aliases: r.Aliases,
-		}
+		out[i] = &lanpilotv1.ConfigDnsRecord{Name: r.Name, Ip: r.IP, Aliases: r.Aliases}
 	}
-	return connect.NewResponse(&lanpilotv1.ListConfigDnsRecordsResponse{Records: res}), nil
+	return connect.NewResponse(&lanpilotv1.ListConfigDnsRecordsResponse{Records: out}), nil
 }
 
 func (s *LanpilotService) UpsertConfigDnsRecord(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.UpsertConfigDnsRecordRequest],
 ) (*connect.Response[lanpilotv1.UpsertConfigDnsRecordResponse], error) {
-	if s.networkMgr == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("network manager not configured"))
+	if s.d.Policy == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("policy manager not configured"))
 	}
 	r := req.Msg.Record
 	if r == nil {
 		return nil, connect.NewError(connect.CodeInvalidArgument, errors.New("record is required"))
 	}
-	rec := networkmgr.DnsRecord{
-		Name:    r.Name,
-		IP:      r.Ip,
-		Aliases: r.Aliases,
-	}
-	if err := s.networkMgr.UpsertDnsRecordByName(req.Msg.OriginalName, rec); err != nil {
+	rec := policy.DnsRecord{Name: r.Name, IP: r.Ip, Aliases: r.Aliases}
+	if err := s.d.Policy.UpsertDnsRecordByName(req.Msg.OriginalName, rec); err != nil {
 		code := connect.CodeInvalidArgument
 		if strings.Contains(err.Error(), "dnsmasq") || strings.Contains(err.Error(), "nftables") {
 			code = connect.CodeInternal
@@ -191,12 +177,8 @@ func (s *LanpilotService) UpsertConfigDnsRecord(
 	}
 	s.recordAudit("upsert_dns", rec.Name, rec.IP)
 	return connect.NewResponse(&lanpilotv1.UpsertConfigDnsRecordResponse{
-		Record: &lanpilotv1.ConfigDnsRecord{
-			Name:    rec.Name,
-			Ip:      rec.IP,
-			Aliases: rec.Aliases,
-		},
-		ReloadStatus: reloadStatusToProto(s.networkMgr.GetReloadStatus()),
+		Record:       &lanpilotv1.ConfigDnsRecord{Name: rec.Name, Ip: rec.IP, Aliases: rec.Aliases},
+		ReloadStatus: reloadStatusToProto(s.d.Policy.GetReloadStatus()),
 	}), nil
 }
 
@@ -204,10 +186,10 @@ func (s *LanpilotService) DeleteConfigDnsRecord(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.DeleteConfigDnsRecordRequest],
 ) (*connect.Response[lanpilotv1.DeleteConfigDnsRecordResponse], error) {
-	if s.networkMgr == nil {
-		return nil, connect.NewError(connect.CodeUnavailable, errors.New("network manager not configured"))
+	if s.d.Policy == nil {
+		return nil, connect.NewError(connect.CodeUnavailable, errors.New("policy manager not configured"))
 	}
-	if err := s.networkMgr.DeleteDnsRecord(req.Msg.Name); err != nil {
+	if err := s.d.Policy.DeleteDnsRecord(req.Msg.Name); err != nil {
 		code := connect.CodeInternal
 		if strings.Contains(err.Error(), "not found") {
 			code = connect.CodeNotFound
@@ -217,6 +199,6 @@ func (s *LanpilotService) DeleteConfigDnsRecord(
 	s.recordAudit("delete_dns", req.Msg.Name, "deleted DNS record")
 	return connect.NewResponse(&lanpilotv1.DeleteConfigDnsRecordResponse{
 		Success:      true,
-		ReloadStatus: reloadStatusToProto(s.networkMgr.GetReloadStatus()),
+		ReloadStatus: reloadStatusToProto(s.d.Policy.GetReloadStatus()),
 	}), nil
 }

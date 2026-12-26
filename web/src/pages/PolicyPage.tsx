@@ -4,6 +4,8 @@ import {
   AlertTriangle,
   CheckCircle2,
   Clock,
+  Copy,
+  FileCode2,
   Pause,
   Plus,
   RefreshCw,
@@ -38,10 +40,11 @@ import { useRootOutletContext } from '@/components/RootLayout'
 import {
   useNftablesSetsQuery,
   useOverridesQuery,
+  useRenderedConfigQuery,
   useSchedulesQuery,
 } from '@/hooks/use-router-queries'
 import { rpcClient } from '@/lib/client'
-import { errorMessage, isMacAddress, isReloadStatusError } from '@/lib/helpers'
+import { copyToClipboard, errorMessage, isMacAddress, isReloadStatusError } from '@/lib/helpers'
 import { DAY_LABELS, formatDaysShort, formatRelativeTime } from '@/lib/format'
 import type { TagSchedule } from '@/gen/lanpilot/v1/lanpilot_pb'
 
@@ -50,10 +53,12 @@ export function PolicyPage() {
   const overridesQuery = useOverridesQuery()
   const schedulesQuery = useSchedulesQuery()
   const setsQuery = useNftablesSetsQuery()
+  const renderedQuery = useRenderedConfigQuery()
 
   const overrides = overridesQuery.data ?? []
   const schedules = schedulesQuery.data ?? []
   const sets = setsQuery.data?.sets ?? []
+  const rendered = renderedQuery.data ?? null
   const reloadStatus = setsQuery.data?.reloadStatus ?? null
   const [reloading, setReloading] = useState(false)
   const [submitting, setSubmitting] = useState(false)
@@ -83,7 +88,7 @@ export function PolicyPage() {
   >(null)
 
   const load = async () => {
-    await Promise.all([overridesQuery.refetch(), schedulesQuery.refetch(), setsQuery.refetch()])
+    await Promise.all([overridesQuery.refetch(), schedulesQuery.refetch(), setsQuery.refetch(), renderedQuery.refetch()])
   }
 
   const handleReload = async () => {
@@ -286,6 +291,9 @@ export function PolicyPage() {
           </TabsTrigger>
           <TabsTrigger value="sets">
             <Shield className="size-3.5" /> Sets ({sets.length})
+          </TabsTrigger>
+          <TabsTrigger value="config">
+            <FileCode2 className="size-3.5" /> Config
           </TabsTrigger>
         </TabsList>
 
@@ -606,6 +614,36 @@ export function PolicyPage() {
               </Empty>
             </Card>
           )}
+        </TabsContent>
+
+        {/* Rendered Config Inspector */}
+        <TabsContent value="config" className="mt-4 space-y-4">
+          {[
+            { label: 'nftables-sets.nft', content: rendered?.nftablesSets || '' },
+            { label: 'dnsmasq.dhcp-hosts', content: rendered?.dnsmasqDhcpHosts || '' },
+            { label: 'dnsmasq.hosts', content: rendered?.dnsmasqHosts || '' },
+            { label: 'dnsmasq.addresses', content: rendered?.dnsmasqAddresses || '' },
+            { label: 'devices.yaml', content: rendered?.devicesYaml || '' },
+          ].map((file) => (
+            <Card key={file.label}>
+              <CardHeader className="flex flex-row items-center justify-between space-y-0 pb-2">
+                <CardTitle className="font-mono text-xs">{file.label}</CardTitle>
+                <Button
+                  variant="ghost"
+                  size="xs"
+                  onClick={() => void copyToClipboard(file.content, file.label)}
+                  disabled={!file.content}
+                >
+                  <Copy className="size-3" /> Copy
+                </Button>
+              </CardHeader>
+              <CardContent>
+                <pre className="max-h-60 overflow-auto rounded-md border bg-muted/30 p-3 font-mono text-[11px] leading-relaxed">
+                  {file.content || '# (empty)'}
+                </pre>
+              </CardContent>
+            </Card>
+          ))}
         </TabsContent>
       </Tabs>
 

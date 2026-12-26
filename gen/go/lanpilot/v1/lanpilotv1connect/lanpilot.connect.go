@@ -127,6 +127,24 @@ const (
 	// LanpilotServiceListAuditLogProcedure is the fully-qualified name of the LanpilotService's
 	// ListAuditLog RPC.
 	LanpilotServiceListAuditLogProcedure = "/lanpilot.v1.LanpilotService/ListAuditLog"
+	// LanpilotServiceLookupDnsProcedure is the fully-qualified name of the LanpilotService's LookupDns
+	// RPC.
+	LanpilotServiceLookupDnsProcedure = "/lanpilot.v1.LanpilotService/LookupDns"
+	// LanpilotServiceCheckTcpPortProcedure is the fully-qualified name of the LanpilotService's
+	// CheckTcpPort RPC.
+	LanpilotServiceCheckTcpPortProcedure = "/lanpilot.v1.LanpilotService/CheckTcpPort"
+	// LanpilotServiceGetRenderedConfigProcedure is the fully-qualified name of the LanpilotService's
+	// GetRenderedConfig RPC.
+	LanpilotServiceGetRenderedConfigProcedure = "/lanpilot.v1.LanpilotService/GetRenderedConfig"
+	// LanpilotServiceGetTopTalkersProcedure is the fully-qualified name of the LanpilotService's
+	// GetTopTalkers RPC.
+	LanpilotServiceGetTopTalkersProcedure = "/lanpilot.v1.LanpilotService/GetTopTalkers"
+	// LanpilotServiceListEventsProcedure is the fully-qualified name of the LanpilotService's
+	// ListEvents RPC.
+	LanpilotServiceListEventsProcedure = "/lanpilot.v1.LanpilotService/ListEvents"
+	// LanpilotServiceStreamEventsProcedure is the fully-qualified name of the LanpilotService's
+	// StreamEvents RPC.
+	LanpilotServiceStreamEventsProcedure = "/lanpilot.v1.LanpilotService/StreamEvents"
 )
 
 // LanpilotServiceClient is a client for the lanpilot.v1.LanpilotService service.
@@ -189,6 +207,16 @@ type LanpilotServiceClient interface {
 	DeleteSchedule(context.Context, *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error)
 	// Audit log of control-plane changes and actions.
 	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
+	// Expanded on-demand network diagnostics.
+	LookupDns(context.Context, *connect.Request[v1.LookupDnsRequest]) (*connect.Response[v1.LookupDnsResponse], error)
+	CheckTcpPort(context.Context, *connect.Request[v1.CheckTcpPortRequest]) (*connect.Response[v1.CheckTcpPortResponse], error)
+	// Rendered config inspector (dnsmasq + nftables + devices.yaml).
+	GetRenderedConfig(context.Context, *connect.Request[v1.GetRenderedConfigRequest]) (*connect.Response[v1.GetRenderedConfigResponse], error)
+	// Top talkers ranked by exact byte totals over a window.
+	GetTopTalkers(context.Context, *connect.Request[v1.GetTopTalkersRequest]) (*connect.Response[v1.GetTopTalkersResponse], error)
+	// Live event feed and history.
+	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
+	StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest]) (*connect.ServerStreamForClient[v1.StreamEventsResponse], error)
 }
 
 // NewLanpilotServiceClient constructs a client for the lanpilot.v1.LanpilotService service. By
@@ -394,6 +422,42 @@ func NewLanpilotServiceClient(httpClient connect.HTTPClient, baseURL string, opt
 			connect.WithSchema(lanpilotServiceMethods.ByName("ListAuditLog")),
 			connect.WithClientOptions(opts...),
 		),
+		lookupDns: connect.NewClient[v1.LookupDnsRequest, v1.LookupDnsResponse](
+			httpClient,
+			baseURL+LanpilotServiceLookupDnsProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("LookupDns")),
+			connect.WithClientOptions(opts...),
+		),
+		checkTcpPort: connect.NewClient[v1.CheckTcpPortRequest, v1.CheckTcpPortResponse](
+			httpClient,
+			baseURL+LanpilotServiceCheckTcpPortProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("CheckTcpPort")),
+			connect.WithClientOptions(opts...),
+		),
+		getRenderedConfig: connect.NewClient[v1.GetRenderedConfigRequest, v1.GetRenderedConfigResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetRenderedConfigProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetRenderedConfig")),
+			connect.WithClientOptions(opts...),
+		),
+		getTopTalkers: connect.NewClient[v1.GetTopTalkersRequest, v1.GetTopTalkersResponse](
+			httpClient,
+			baseURL+LanpilotServiceGetTopTalkersProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("GetTopTalkers")),
+			connect.WithClientOptions(opts...),
+		),
+		listEvents: connect.NewClient[v1.ListEventsRequest, v1.ListEventsResponse](
+			httpClient,
+			baseURL+LanpilotServiceListEventsProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("ListEvents")),
+			connect.WithClientOptions(opts...),
+		),
+		streamEvents: connect.NewClient[v1.StreamEventsRequest, v1.StreamEventsResponse](
+			httpClient,
+			baseURL+LanpilotServiceStreamEventsProcedure,
+			connect.WithSchema(lanpilotServiceMethods.ByName("StreamEvents")),
+			connect.WithClientOptions(opts...),
+		),
 	}
 }
 
@@ -431,6 +495,12 @@ type lanpilotServiceClient struct {
 	upsertSchedule        *connect.Client[v1.UpsertScheduleRequest, v1.UpsertScheduleResponse]
 	deleteSchedule        *connect.Client[v1.DeleteScheduleRequest, v1.DeleteScheduleResponse]
 	listAuditLog          *connect.Client[v1.ListAuditLogRequest, v1.ListAuditLogResponse]
+	lookupDns             *connect.Client[v1.LookupDnsRequest, v1.LookupDnsResponse]
+	checkTcpPort          *connect.Client[v1.CheckTcpPortRequest, v1.CheckTcpPortResponse]
+	getRenderedConfig     *connect.Client[v1.GetRenderedConfigRequest, v1.GetRenderedConfigResponse]
+	getTopTalkers         *connect.Client[v1.GetTopTalkersRequest, v1.GetTopTalkersResponse]
+	listEvents            *connect.Client[v1.ListEventsRequest, v1.ListEventsResponse]
+	streamEvents          *connect.Client[v1.StreamEventsRequest, v1.StreamEventsResponse]
 }
 
 // GetAuthStatus calls lanpilot.v1.LanpilotService.GetAuthStatus.
@@ -593,6 +663,36 @@ func (c *lanpilotServiceClient) ListAuditLog(ctx context.Context, req *connect.R
 	return c.listAuditLog.CallUnary(ctx, req)
 }
 
+// LookupDns calls lanpilot.v1.LanpilotService.LookupDns.
+func (c *lanpilotServiceClient) LookupDns(ctx context.Context, req *connect.Request[v1.LookupDnsRequest]) (*connect.Response[v1.LookupDnsResponse], error) {
+	return c.lookupDns.CallUnary(ctx, req)
+}
+
+// CheckTcpPort calls lanpilot.v1.LanpilotService.CheckTcpPort.
+func (c *lanpilotServiceClient) CheckTcpPort(ctx context.Context, req *connect.Request[v1.CheckTcpPortRequest]) (*connect.Response[v1.CheckTcpPortResponse], error) {
+	return c.checkTcpPort.CallUnary(ctx, req)
+}
+
+// GetRenderedConfig calls lanpilot.v1.LanpilotService.GetRenderedConfig.
+func (c *lanpilotServiceClient) GetRenderedConfig(ctx context.Context, req *connect.Request[v1.GetRenderedConfigRequest]) (*connect.Response[v1.GetRenderedConfigResponse], error) {
+	return c.getRenderedConfig.CallUnary(ctx, req)
+}
+
+// GetTopTalkers calls lanpilot.v1.LanpilotService.GetTopTalkers.
+func (c *lanpilotServiceClient) GetTopTalkers(ctx context.Context, req *connect.Request[v1.GetTopTalkersRequest]) (*connect.Response[v1.GetTopTalkersResponse], error) {
+	return c.getTopTalkers.CallUnary(ctx, req)
+}
+
+// ListEvents calls lanpilot.v1.LanpilotService.ListEvents.
+func (c *lanpilotServiceClient) ListEvents(ctx context.Context, req *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
+	return c.listEvents.CallUnary(ctx, req)
+}
+
+// StreamEvents calls lanpilot.v1.LanpilotService.StreamEvents.
+func (c *lanpilotServiceClient) StreamEvents(ctx context.Context, req *connect.Request[v1.StreamEventsRequest]) (*connect.ServerStreamForClient[v1.StreamEventsResponse], error) {
+	return c.streamEvents.CallServerStream(ctx, req)
+}
+
 // LanpilotServiceHandler is an implementation of the lanpilot.v1.LanpilotService service.
 type LanpilotServiceHandler interface {
 	// Authentication (public RPCs)
@@ -653,6 +753,16 @@ type LanpilotServiceHandler interface {
 	DeleteSchedule(context.Context, *connect.Request[v1.DeleteScheduleRequest]) (*connect.Response[v1.DeleteScheduleResponse], error)
 	// Audit log of control-plane changes and actions.
 	ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error)
+	// Expanded on-demand network diagnostics.
+	LookupDns(context.Context, *connect.Request[v1.LookupDnsRequest]) (*connect.Response[v1.LookupDnsResponse], error)
+	CheckTcpPort(context.Context, *connect.Request[v1.CheckTcpPortRequest]) (*connect.Response[v1.CheckTcpPortResponse], error)
+	// Rendered config inspector (dnsmasq + nftables + devices.yaml).
+	GetRenderedConfig(context.Context, *connect.Request[v1.GetRenderedConfigRequest]) (*connect.Response[v1.GetRenderedConfigResponse], error)
+	// Top talkers ranked by exact byte totals over a window.
+	GetTopTalkers(context.Context, *connect.Request[v1.GetTopTalkersRequest]) (*connect.Response[v1.GetTopTalkersResponse], error)
+	// Live event feed and history.
+	ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error)
+	StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest], *connect.ServerStream[v1.StreamEventsResponse]) error
 }
 
 // NewLanpilotServiceHandler builds an HTTP handler from the service implementation. It returns the
@@ -854,6 +964,42 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 		connect.WithSchema(lanpilotServiceMethods.ByName("ListAuditLog")),
 		connect.WithHandlerOptions(opts...),
 	)
+	lanpilotServiceLookupDnsHandler := connect.NewUnaryHandler(
+		LanpilotServiceLookupDnsProcedure,
+		svc.LookupDns,
+		connect.WithSchema(lanpilotServiceMethods.ByName("LookupDns")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceCheckTcpPortHandler := connect.NewUnaryHandler(
+		LanpilotServiceCheckTcpPortProcedure,
+		svc.CheckTcpPort,
+		connect.WithSchema(lanpilotServiceMethods.ByName("CheckTcpPort")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceGetRenderedConfigHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetRenderedConfigProcedure,
+		svc.GetRenderedConfig,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetRenderedConfig")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceGetTopTalkersHandler := connect.NewUnaryHandler(
+		LanpilotServiceGetTopTalkersProcedure,
+		svc.GetTopTalkers,
+		connect.WithSchema(lanpilotServiceMethods.ByName("GetTopTalkers")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceListEventsHandler := connect.NewUnaryHandler(
+		LanpilotServiceListEventsProcedure,
+		svc.ListEvents,
+		connect.WithSchema(lanpilotServiceMethods.ByName("ListEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
+	lanpilotServiceStreamEventsHandler := connect.NewServerStreamHandler(
+		LanpilotServiceStreamEventsProcedure,
+		svc.StreamEvents,
+		connect.WithSchema(lanpilotServiceMethods.ByName("StreamEvents")),
+		connect.WithHandlerOptions(opts...),
+	)
 	return "/lanpilot.v1.LanpilotService/", http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		switch r.URL.Path {
 		case LanpilotServiceGetAuthStatusProcedure:
@@ -920,6 +1066,18 @@ func NewLanpilotServiceHandler(svc LanpilotServiceHandler, opts ...connect.Handl
 			lanpilotServiceDeleteScheduleHandler.ServeHTTP(w, r)
 		case LanpilotServiceListAuditLogProcedure:
 			lanpilotServiceListAuditLogHandler.ServeHTTP(w, r)
+		case LanpilotServiceLookupDnsProcedure:
+			lanpilotServiceLookupDnsHandler.ServeHTTP(w, r)
+		case LanpilotServiceCheckTcpPortProcedure:
+			lanpilotServiceCheckTcpPortHandler.ServeHTTP(w, r)
+		case LanpilotServiceGetRenderedConfigProcedure:
+			lanpilotServiceGetRenderedConfigHandler.ServeHTTP(w, r)
+		case LanpilotServiceGetTopTalkersProcedure:
+			lanpilotServiceGetTopTalkersHandler.ServeHTTP(w, r)
+		case LanpilotServiceListEventsProcedure:
+			lanpilotServiceListEventsHandler.ServeHTTP(w, r)
+		case LanpilotServiceStreamEventsProcedure:
+			lanpilotServiceStreamEventsHandler.ServeHTTP(w, r)
 		default:
 			http.NotFound(w, r)
 		}
@@ -1055,4 +1213,28 @@ func (UnimplementedLanpilotServiceHandler) DeleteSchedule(context.Context, *conn
 
 func (UnimplementedLanpilotServiceHandler) ListAuditLog(context.Context, *connect.Request[v1.ListAuditLogRequest]) (*connect.Response[v1.ListAuditLogResponse], error) {
 	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListAuditLog is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) LookupDns(context.Context, *connect.Request[v1.LookupDnsRequest]) (*connect.Response[v1.LookupDnsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.LookupDns is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) CheckTcpPort(context.Context, *connect.Request[v1.CheckTcpPortRequest]) (*connect.Response[v1.CheckTcpPortResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.CheckTcpPort is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) GetRenderedConfig(context.Context, *connect.Request[v1.GetRenderedConfigRequest]) (*connect.Response[v1.GetRenderedConfigResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetRenderedConfig is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) GetTopTalkers(context.Context, *connect.Request[v1.GetTopTalkersRequest]) (*connect.Response[v1.GetTopTalkersResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.GetTopTalkers is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) ListEvents(context.Context, *connect.Request[v1.ListEventsRequest]) (*connect.Response[v1.ListEventsResponse], error) {
+	return nil, connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.ListEvents is not implemented"))
+}
+
+func (UnimplementedLanpilotServiceHandler) StreamEvents(context.Context, *connect.Request[v1.StreamEventsRequest], *connect.ServerStream[v1.StreamEventsResponse]) error {
+	return connect.NewError(connect.CodeUnimplemented, errors.New("lanpilot.v1.LanpilotService.StreamEvents is not implemented"))
 }

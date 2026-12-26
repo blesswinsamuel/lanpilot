@@ -1,18 +1,21 @@
 package api
 
 import (
-	"context"
-	"log"
 	"regexp"
 	"strings"
-	"time"
 
 	lanpilotv1 "github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1"
 	"github.com/blesswinsamuel/lanpilot/gen/go/lanpilot/v1/lanpilotv1connect"
-	"github.com/blesswinsamuel/lanpilot/internal/lanpilot"
-	"github.com/blesswinsamuel/lanpilot/internal/lanpilot/ddns"
-	"github.com/blesswinsamuel/lanpilot/internal/networkmgr"
-	"github.com/blesswinsamuel/lanpilot/internal/tsdb"
+	"github.com/blesswinsamuel/lanpilot/internal/auth"
+	"github.com/blesswinsamuel/lanpilot/internal/collector/dhcp"
+	"github.com/blesswinsamuel/lanpilot/internal/ddns"
+	"github.com/blesswinsamuel/lanpilot/internal/device"
+	"github.com/blesswinsamuel/lanpilot/internal/events"
+	"github.com/blesswinsamuel/lanpilot/internal/notify"
+	"github.com/blesswinsamuel/lanpilot/internal/policy"
+	"github.com/blesswinsamuel/lanpilot/internal/probe"
+	"github.com/blesswinsamuel/lanpilot/internal/sampler"
+	"github.com/blesswinsamuel/lanpilot/internal/store"
 )
 
 var nonSlugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
@@ -20,60 +23,40 @@ var nonSlugRe = regexp.MustCompile(`[^a-z0-9._-]+`)
 func slugifyID(raw string) string {
 	s := strings.ToLower(strings.TrimSpace(raw))
 	s = nonSlugRe.ReplaceAllString(s, "-")
-	s = strings.Trim(s, "-._")
-	return s
+	return strings.Trim(s, "-._")
 }
 
 func boolPtr(v bool) *bool { return &v }
 
+// Deps bundles all domain services injected into the Connect-RPC handler layer.
+type Deps struct {
+	InterfaceName   string
+	LANSubnetCIDR   string
+	DBPath          string
+	Store           *store.Store
+	Sampler         *sampler.Sampler
+	Devices         *device.Service
+	DHCP            dhcp.DHCPLeaseReader
+	Checker         *probe.InternetChecker
+	DDNS            *ddns.Manager
+	Policy          *policy.Manager
+	PolicyScheduler *policy.Scheduler
+	Auth            *auth.Manager
+	Bus             *events.Bus
+	Notifier        *notify.Notifier
+}
+
+// LanpilotService is a thin Connect-RPC transport adapter delegating to domain services.
 type LanpilotService struct {
 	lanpilotv1connect.UnimplementedLanpilotServiceHandler
-
-	interfaceName string
-	lanSubnetCIDR string
-
-	ebpfCollector   *lanpilot.EbpfCollector
-	arpCollector    *lanpilot.ArpCollector
-	internetChecker *lanpilot.InternetChecker
-	tsdbDB          *tsdb.DB
-	sampler         *tsdb.Sampler
-	dhcpReader      lanpilot.DHCPLeaseReader
-	ddnsManager     *ddns.Manager
-	networkMgr      *networkmgr.Manager
-	authManager     *AuthManager
-	dbPath          string
+	d Deps
 }
 
-func NewLanpilotService(
-	ifaceName string,
-	lanSubnet string,
-	ebpf *lanpilot.EbpfCollector,
-	arp *lanpilot.ArpCollector,
-	checker *lanpilot.InternetChecker,
-	db *tsdb.DB,
-	sampler *tsdb.Sampler,
-	dhcpReader lanpilot.DHCPLeaseReader,
-	ddnsMgr *ddns.Manager,
-	networkMgr *networkmgr.Manager,
-) *LanpilotService {
-	return &LanpilotService{
-		interfaceName:   ifaceName,
-		lanSubnetCIDR:   lanSubnet,
-		ebpfCollector:   ebpf,
-		arpCollector:    arp,
-		internetChecker: checker,
-		tsdbDB:          db,
-		sampler:         sampler,
-		dhcpReader:      dhcpReader,
-		ddnsManager:     ddnsMgr,
-		networkMgr:      networkMgr,
-	}
+func NewLanpilotService(d Deps) *LanpilotService {
+	return &LanpilotService{d: d}
 }
 
-func (s *LanpilotService) SetAuthManager(am *AuthManager) { s.authManager = am }
-func (s *LanpilotService) SetDBPath(path string)           { s.dbPath = path }
-
-func reloadStatusToProto(rs networkmgr.ReloadStatus) *lanpilotv1.ReloadStatus {
+func reloadStatusToProto(rs policy.ReloadStatus) *lanpilotv1.ReloadStatus {
 	var lastUnix int64
 	if !rs.LastReloadTime.IsZero() {
 		lastUnix = rs.LastReloadTime.Unix()
@@ -88,7 +71,7 @@ func reloadStatusToProto(rs networkmgr.ReloadStatus) *lanpilotv1.ReloadStatus {
 	}
 }
 
-func liveRatesToTraffic(rates tsdb.LiveRates) (total, wan, lan *lanpilotv1.DirectionalTraffic) {
+func liveRatesToTraffic(rates sampler.LiveRates) (total, wan, lan *lanpilotv1.DirectionalTraffic) {
 	total = &lanpilotv1.DirectionalTraffic{
 		DownloadBytes:         rates.TotalDownloadBytes,
 		UploadBytes:           rates.TotalUploadBytes,
@@ -123,38 +106,12 @@ func liveRatesToTraffic(rates tsdb.LiveRates) (total, wan, lan *lanpilotv1.Direc
 }
 
 func (s *LanpilotService) recordAudit(action, target, details string) {
-	if s.tsdbDB == nil {
+	if s.d.Store == nil {
 		return
 	}
 	actor := "open"
-	if s.authManager != nil && s.authManager.Enabled() {
+	if s.d.Auth != nil && s.d.Auth.Enabled() {
 		actor = "admin"
 	}
-	if err := s.tsdbDB.RecordAudit(actor, action, target, details); err != nil {
-		log.Printf("warn: failed to write audit log: %v", err)
-	}
-}
-
-// StartPolicyLoop periodically expires overrides and re-evaluates recurring schedules.
-func (s *LanpilotService) StartPolicyLoop(ctx context.Context) {
-	ticker := time.NewTicker(30 * time.Second)
-	defer ticker.Stop()
-
-	for {
-		select {
-		case <-ctx.Done():
-			return
-		case now := <-ticker.C:
-			if s.tsdbDB != nil && s.tsdbDB.HasExpiredOverrides(now) {
-				if n, err := s.tsdbDB.PurgeExpiredOverrides(now); err == nil && n > 0 {
-					log.Printf("info: expired %d runtime override(s)", n)
-				}
-			}
-			if s.networkMgr != nil {
-				if err := s.networkMgr.ApplyRuntimeChanges(); err != nil {
-					log.Printf("warn: policy loop reload failed: %v", err)
-				}
-			}
-		}
-	}
+	_ = s.d.Store.RecordAudit(actor, action, target, details)
 }

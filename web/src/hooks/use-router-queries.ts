@@ -21,6 +21,8 @@ export const queryKeys = {
   overrides: ['overrides'] as const,
   schedules: ['schedules'] as const,
   auditLog: (limit: number) => ['auditLog', limit] as const,
+  renderedConfig: ['renderedConfig'] as const,
+  events: (limit: number, kind: string) => ['events', limit, kind] as const,
   timeSeries: (period: Period, scope: string, targetIp?: string) =>
     ['timeSeries', period, scope, targetIp ?? ''] as const,
 }
@@ -182,6 +184,23 @@ export function useAuditLogQuery(limit = 200) {
     queryFn: async ({ signal }) => {
       const res = await rpcClient.listAuditLog({ limit }, { signal })
       return res.entries ?? []
+    },
+  })
+}
+
+export function useRenderedConfigQuery() {
+  return useQuery({
+    queryKey: queryKeys.renderedConfig,
+    queryFn: ({ signal }) => rpcClient.getRenderedConfig({}, { signal }),
+  })
+}
+
+export function useEventsQuery(limit = 100, kind = '') {
+  return useQuery({
+    queryKey: queryKeys.events(limit, kind),
+    queryFn: async ({ signal }) => {
+      const res = await rpcClient.listEvents({ limit, kind }, { signal })
+      return res.events ?? []
     },
   })
 }

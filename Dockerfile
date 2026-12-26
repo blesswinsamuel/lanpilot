@@ -21,7 +21,7 @@ RUN go mod download
 COPY gen ./gen
 COPY internal ./internal
 COPY --from=web-builder /web/dist ./internal/web/dist
-RUN go generate ./internal/lanpilot/...
+RUN go generate ./internal/collector/ebpf/...
 
 COPY cmd ./cmd
 RUN CGO_ENABLED=0 GOOS=linux GOARCH=amd64 go build -trimpath -ldflags="-s -w" -o /bin/lanpilot ./cmd/lanpilot

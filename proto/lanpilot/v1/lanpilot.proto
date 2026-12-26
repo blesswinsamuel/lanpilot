@@ -88,6 +88,20 @@ service LanpilotService {
 
   // Audit log of control-plane changes and actions.
   rpc ListAuditLog(ListAuditLogRequest) returns (ListAuditLogResponse);
+
+  // Expanded on-demand network diagnostics.
+  rpc LookupDns(LookupDnsRequest) returns (LookupDnsResponse);
+  rpc CheckTcpPort(CheckTcpPortRequest) returns (CheckTcpPortResponse);
+
+  // Rendered config inspector (dnsmasq + nftables + devices.yaml).
+  rpc GetRenderedConfig(GetRenderedConfigRequest) returns (GetRenderedConfigResponse);
+
+  // Top talkers ranked by exact byte totals over a window.
+  rpc GetTopTalkers(GetTopTalkersRequest) returns (GetTopTalkersResponse);
+
+  // Live event feed and history.
+  rpc ListEvents(ListEventsRequest) returns (ListEventsResponse);
+  rpc StreamEvents(StreamEventsRequest) returns (stream StreamEventsResponse);
 }
 
 // Auth
@@ -338,6 +352,8 @@ message GetSystemHealthResponse {
   int32 active_overrides_count = 13;
   bool ddns_enabled = 14;
   string ddns_status = 15;
+  bool notify_enabled = 16;
+  string notify_format = 17;
 }
 
 message ReloadConfigRequest {}
@@ -689,4 +705,95 @@ message ListAuditLogRequest {
 
 message ListAuditLogResponse {
   repeated AuditEntry entries = 1;
+}
+
+// Diagnostics
+
+message LookupDnsRequest {
+  string domain = 1;
+  string server = 2; // optional host[:port]
+}
+
+message LookupDnsResponse {
+  bool ok = 1;
+  string domain = 2;
+  string server = 3;
+  repeated string addresses = 4;
+  double latency_seconds = 5;
+  string error_message = 6;
+}
+
+message CheckTcpPortRequest {
+  string host = 1;
+  int32 port = 2;
+}
+
+message CheckTcpPortResponse {
+  bool open = 1;
+  string host = 2;
+  int32 port = 3;
+  double latency_seconds = 4;
+  string error_message = 5;
+}
+
+// Rendered config inspector
+
+message GetRenderedConfigRequest {}
+
+message GetRenderedConfigResponse {
+  string devices_yaml = 1;
+  string dnsmasq_dhcp_hosts = 2;
+  string dnsmasq_hosts = 3;
+  string dnsmasq_addresses = 4;
+  string nftables_sets = 5;
+  ReloadStatus reload_status = 6;
+}
+
+// Top talkers
+
+message TopTalker {
+  string ip_addr = 1;
+  string hostname = 2;
+  uint64 wan_download_bytes = 3;
+  uint64 wan_upload_bytes = 4;
+  uint64 lan_download_bytes = 5;
+  uint64 lan_upload_bytes = 6;
+}
+
+message GetTopTalkersRequest {
+  int64 from_unix = 1;
+  int64 to_unix = 2;
+  int32 limit = 3;
+  bool wan_only = 4;
+}
+
+message GetTopTalkersResponse {
+  repeated TopTalker talkers = 1;
+}
+
+// Event feed
+
+message SystemEvent {
+  int64 id = 1;
+  int64 timestamp_unix = 2;
+  string kind = 3;
+  string severity = 4;
+  string title = 5;
+  string message = 6;
+  string target = 7;
+}
+
+message ListEventsRequest {
+  int32 limit = 1;
+  string kind = 2;
+}
+
+message ListEventsResponse {
+  repeated SystemEvent events = 1;
+}
+
+message StreamEventsRequest {}
+
+message StreamEventsResponse {
+  SystemEvent event = 1;
 }

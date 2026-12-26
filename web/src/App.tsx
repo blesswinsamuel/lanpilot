@@ -20,6 +20,7 @@ const TailscalePage = lazy(() => import('./pages/TailscalePage').then((m) => ({ 
 const DDNSPage = lazy(() => import('./pages/DDNSPage').then((m) => ({ default: m.DDNSPage })))
 const DnsRecordsPage = lazy(() => import('./pages/DnsRecordsPage').then((m) => ({ default: m.DnsRecordsPage })))
 const AuditLogPage = lazy(() => import('./pages/AuditLogPage').then((m) => ({ default: m.AuditLogPage })))
+const EventsPage = lazy(() => import('./pages/EventsPage').then((m) => ({ default: m.EventsPage })))
 const NotFoundPage = lazy(() => import('./pages/NotFoundPage').then((m) => ({ default: m.NotFoundPage })))
 
 function PageFallback() {
@@ -54,6 +55,7 @@ export function App() {
                     <Route path="tailscale" element={<TailscalePage />} />
                     <Route path="ddns" element={<DDNSPage />} />
                     <Route path="audit" element={<AuditLogPage />} />
+                    <Route path="events" element={<EventsPage />} />
                     <Route path="*" element={<NotFoundPage />} />
                   </Route>
                 </Routes>

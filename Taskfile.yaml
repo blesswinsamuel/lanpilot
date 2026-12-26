@@ -15,17 +15,17 @@ tasks:
 
   go-generate:
     sources:
-      - internal/lanpilot/ebpf-collector.c
+      - internal/collector/ebpf/ebpf-collector.c
       - Dockerfile.generate
     generates:
-      - internal/lanpilot/ebpfcollector_x86_bpfel.go
-      - internal/lanpilot/ebpfcollector_x86_bpfel.o
+      - internal/collector/ebpf/ebpfcollector_x86_bpfel.go
+      - internal/collector/ebpf/ebpfcollector_x86_bpfel.o
     cmds:
       - |
         docker build . -f Dockerfile.generate -t blesswinsamuel/lanpilot:generate
         cid="$(docker create blesswinsamuel/lanpilot:generate)"
         trap 'docker rm -f "$cid" >/dev/null 2>&1 || true' EXIT
-        docker cp "$cid:/generated/." ./internal/lanpilot/
+        docker cp "$cid:/generated/." ./internal/collector/ebpf/
 
   web-install:
     cmds:

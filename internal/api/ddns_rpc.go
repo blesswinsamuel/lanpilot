@@ -11,19 +11,17 @@ func (s *LanpilotService) GetDDNSStatus(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.GetDDNSStatusRequest],
 ) (*connect.Response[lanpilotv1.GetDDNSStatusResponse], error) {
-	if s.ddnsManager == nil {
+	if s.d.DDNS == nil {
 		return connect.NewResponse(&lanpilotv1.GetDDNSStatusResponse{
 			Enabled:         false,
 			LastSyncStatus:  "disabled",
 			LastSyncMessage: "DDNS is not configured",
 		}), nil
 	}
-
-	st, err := s.ddnsManager.GetStatus(ctx)
+	st, err := s.d.DDNS.GetStatus(ctx)
 	if err != nil {
 		return nil, connect.NewError(connect.CodeInternal, err)
 	}
-
 	history := make([]*lanpilotv1.DDNSHistoryRecord, len(st.History))
 	for i, h := range st.History {
 		history[i] = &lanpilotv1.DDNSHistoryRecord{
@@ -36,7 +34,6 @@ func (s *LanpilotService) GetDDNSStatus(
 			Message:       h.Message,
 		}
 	}
-
 	return connect.NewResponse(&lanpilotv1.GetDDNSStatusResponse{
 		Enabled:              st.Enabled,
 		Provider:             st.Provider,
@@ -55,14 +52,13 @@ func (s *LanpilotService) SyncDDNS(
 	ctx context.Context,
 	req *connect.Request[lanpilotv1.SyncDDNSRequest],
 ) (*connect.Response[lanpilotv1.SyncDDNSResponse], error) {
-	if s.ddnsManager == nil {
+	if s.d.DDNS == nil {
 		return connect.NewResponse(&lanpilotv1.SyncDDNSResponse{
 			Success: false,
 			Message: "DDNS is not configured",
 		}), nil
 	}
-
-	res, err := s.ddnsManager.Sync(ctx, req.Msg.Force)
+	res, err := s.d.DDNS.Sync(ctx, req.Msg.Force)
 	if err != nil {
 		s.recordAudit("sync_ddns", "ddns", "sync failed: "+err.Error())
 	} else if req.Msg.Force {
@@ -70,13 +66,11 @@ func (s *LanpilotService) SyncDDNS(
 	} else {
 		s.recordAudit("sync_ddns", "ddns", "sync succeeded")
 	}
-
 	statusRes, _ := s.GetDDNSStatus(ctx, connect.NewRequest(&lanpilotv1.GetDDNSStatusRequest{}))
 	var status *lanpilotv1.GetDDNSStatusResponse
 	if statusRes != nil {
 		status = statusRes.Msg
 	}
-
 	if err != nil {
 		return connect.NewResponse(&lanpilotv1.SyncDDNSResponse{
 			Success: false,
@@ -84,7 +78,6 @@ func (s *LanpilotService) SyncDDNS(
 			Status:  status,
 		}), nil
 	}
-
 	return connect.NewResponse(&lanpilotv1.SyncDDNSResponse{
 		Success: res.Success,
 		Message: res.Message,

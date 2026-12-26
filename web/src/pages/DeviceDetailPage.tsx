@@ -17,6 +17,7 @@ import { AreaChart, Area, XAxis, YAxis, CartesianGrid } from 'recharts'
 import { Card, CardContent, CardHeader, CardTitle, CardDescription } from '@/components/ui/card'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Input } from '@/components/ui/input'
 import { Progress } from '@/components/ui/progress'
 import { Tabs, TabsContent, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import { ToggleGroup, ToggleGroupItem } from '@/components/ui/toggle-group'
@@ -50,7 +51,12 @@ import {
   formatDateTime,
   formatChartTime,
 } from '@/lib/format'
-import type { ConnectionEntry, PingDeviceResponse } from '@/gen/lanpilot/v1/lanpilot_pb'
+import type {
+  CheckTcpPortResponse,
+  ConnectionEntry,
+  LookupDnsResponse,
+  PingDeviceResponse,
+} from '@/gen/lanpilot/v1/lanpilot_pb'
 
 const chartConfig = {
   download: { label: 'Download', color: 'var(--chart-1)' },
@@ -72,6 +78,12 @@ export function DeviceDetailPage() {
 
   const [pingResult, setPingResult] = useState<PingDeviceResponse | null>(null)
   const [pingLoading, setPingLoading] = useState(false)
+  const [tcpPort, setTcpPort] = useState('443')
+  const [tcpResult, setTcpResult] = useState<CheckTcpPortResponse | null>(null)
+  const [tcpLoading, setTcpLoading] = useState(false)
+  const [dnsDomain, setDnsDomain] = useState('')
+  const [dnsResult, setDnsResult] = useState<LookupDnsResponse | null>(null)
+  const [dnsLoading, setDnsLoading] = useState(false)
   const [wolLoading, setWolLoading] = useState(false)
   const [editOpen, setEditOpen] = useState(false)
   const [overrideToDelete, setOverrideToDelete] = useState<bigint | null>(null)
@@ -80,9 +92,43 @@ export function DeviceDetailPage() {
   // Reset transient device-scoped state when navigating between /devices/:ip routes.
   useEffect(() => {
     setPingResult(null)
+    setTcpResult(null)
+    setDnsResult(null)
     setConnections([])
     setConnError(null)
   }, [ip])
+
+  const handleCheckTcp = async () => {
+    if (!ip) return
+    const port = Number.parseInt(tcpPort, 10)
+    if (!Number.isFinite(port) || port < 1 || port > 65535) {
+      toast.error('Enter a valid port (1–65535)')
+      return
+    }
+    setTcpLoading(true)
+    try {
+      const res = await rpcClient.checkTcpPort({ host: ip, port })
+      setTcpResult(res)
+    } catch (err) {
+      toast.error(errorMessage(err, 'TCP check failed'))
+    } finally {
+      setTcpLoading(false)
+    }
+  }
+
+  const handleLookupDns = async () => {
+    const domain = dnsDomain.trim()
+    if (!domain) return
+    setDnsLoading(true)
+    try {
+      const res = await rpcClient.lookupDns({ domain, server: '' })
+      setDnsResult(res)
+    } catch (err) {
+      toast.error(errorMessage(err, 'DNS lookup failed'))
+    } finally {
+      setDnsLoading(false)
+    }
+  }
 
   const copyValue = (label: string, val: string) => {
     void copyToClipboard(val, label)
@@ -385,6 +431,51 @@ export function DeviceDetailPage() {
           </CardContent>
         </Card>
       )}
+
+      {/* Inline Diagnostics Strip */}
+      <Card size="sm">
+        <CardContent className="flex flex-col gap-3 sm:flex-row sm:items-center sm:justify-between">
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={tcpPort}
+              onChange={(e) => setTcpPort(e.target.value)}
+              placeholder="Port"
+              className="h-7 w-20 font-mono text-xs"
+              inputMode="numeric"
+              aria-label="TCP port"
+            />
+            <Button variant="outline" size="xs" onClick={handleCheckTcp} disabled={tcpLoading}>
+              {tcpLoading ? 'Checking…' : 'Check TCP'}
+            </Button>
+            {tcpResult && (
+              <span className={tcpResult.open ? 'font-mono text-xs text-[var(--status-ok)]' : 'font-mono text-xs text-destructive'}>
+                {tcpResult.open
+                  ? `:${tcpResult.port} open (${formatLatency(tcpResult.latencySeconds)})`
+                  : `:${tcpResult.port} closed`}
+              </span>
+            )}
+          </div>
+          <div className="flex flex-wrap items-center gap-2">
+            <Input
+              value={dnsDomain}
+              onChange={(e) => setDnsDomain(e.target.value)}
+              placeholder={device.configHostnames?.[0] || 'Lookup domain…'}
+              className="h-7 w-44 font-mono text-xs"
+              aria-label="DNS lookup domain"
+            />
+            <Button variant="outline" size="xs" onClick={handleLookupDns} disabled={dnsLoading || !dnsDomain.trim()}>
+              {dnsLoading ? 'Resolving…' : 'DNS Lookup'}
+            </Button>
+            {dnsResult && (
+              <span className={dnsResult.ok ? 'font-mono text-xs text-[var(--status-ok)]' : 'font-mono text-xs text-destructive'}>
+                {dnsResult.ok
+                  ? `${dnsResult.addresses.join(', ')} (${formatLatency(dnsResult.latencySeconds)})`
+                  : dnsResult.errorMessage || 'Failed'}
+              </span>
+            )}
+          </div>
+        </CardContent>
+      </Card>
 
       <Tabs defaultValue="traffic" onValueChange={(v) => v === 'connections' && fetchConnections()}>
         <TabsList>

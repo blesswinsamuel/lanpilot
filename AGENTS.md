@@ -59,12 +59,21 @@ task web-build                      # builds web frontend and syncs to internal/
 ## Repo Structure
 
 ```
-cmd/lanpilot/                 # CLI entrypoint
+cmd/lanpilot/                 # Thin CLI entrypoint (loads config, runs app.Run)
 internal/
-  api/                        # Connect-RPC service split by domain (auth, overview, devices, network, policy, ddns)
-  lanpilot/                   # eBPF collector (per-CPU LRU hash), ARP discovery, DHCP leases, DDNS, probes, sysinfo, tailscale, WoL
-  networkmgr/                 # Device inventory, validation, dnsmasq/nftables renderers, timeout-bounded reloads, watcher
-  tsdb/                       # Embedded SQLite store split by domain (samples, devices, outages, ddns, policies, retention) + sampler
+  app/                        # errgroup-managed daemon lifecycle, HTTP server, gzip middleware
+  config/                     # Single typed Config struct (env + *_FILE secrets + validation)
+  events/                     # In-process pub/sub EventBus (device joins, WAN transitions, alerts)
+  notify/                     # Optional webhook notifier (ntfy / Discord / generic JSON)
+  auth/                       # Password + API token + SQLite session revocation + per-IP rate limit
+  store/                      # Embedded SQLite store with typed exact-delta tables & retention
+  collector/                  # Linux kernel/OS collectors (ebpf, neigh, dhcp, conntrack, syshealth, tailscale, oui)
+  probe/                      # Internet reachability checker, ICMP ping, DNS lookup, TCP check, WoL
+  ddns/                       # Dynamic DNS manager + providers (Cloudflare, DuckDNS, Generic)
+  policy/                     # devices.yaml, dnsmasq/nftables renderers, strict checks, exact-edge scheduler, watcher
+  device/                     # Domain service merging neigh, dhcp, config, usage, live rates, and policy
+  sampler/                    # Exact per-flow delta sampler + bounded in-memory peer matrix
+  api/                        # Thin Connect-RPC handlers delegating to domain services
   web/                        # Embedded web SPA assets (dist/) and HTTP handler with security/cache headers
 proto/                        # Protobuf definitions
 gen/go/                       # Generated Go protobuf/Connect code (do not edit)

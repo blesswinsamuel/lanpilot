@@ -10,6 +10,7 @@ import {
   Monitor,
   Moon,
   Network,
+  Radio,
   Router,
   ScrollText,
   Server,
@@ -135,6 +136,7 @@ export function AppSidebar({
               : ('warn' as const)
             : undefined,
         },
+        { to: '/events', label: 'Events', icon: Radio },
         { to: '/audit', label: 'Audit Log', icon: ScrollText },
       ],
     },

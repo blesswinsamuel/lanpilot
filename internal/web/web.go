@@ -73,6 +73,11 @@ func gzipBytes(raw []byte) []byte {
 	return buf.Bytes()
 }
 
+// AcceptsGzip reports whether the Accept-Encoding header permits gzip.
+func AcceptsGzip(header string) bool {
+	return acceptsGzip(header)
+}
+
 func acceptsGzip(header string) bool {
 	for _, part := range strings.Split(header, ",") {
 		part = strings.TrimSpace(part)

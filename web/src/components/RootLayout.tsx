@@ -78,6 +78,7 @@ const ROUTE_TITLES: Record<string, string> = {
   '/health': 'Internet Health',
   '/tailscale': 'Tailscale',
   '/ddns': 'DDNS',
+  '/events': 'Events',
   '/audit': 'Audit Log',
 }
 
