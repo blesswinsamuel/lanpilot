@@ -5,7 +5,7 @@ RUN bun install --frozen-lockfile
 COPY web ./
 RUN bun run build
 
-FROM --platform=amd64 golang:1.26-bookworm AS go-builder
+FROM --platform=amd64 golang:1.27-bookworm AS go-builder
 
 RUN apt-get update && apt-get install -y --no-install-recommends \
     clang \
